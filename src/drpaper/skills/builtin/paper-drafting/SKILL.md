@@ -1,6 +1,6 @@
 ---
 name: paper-drafting
-description: 撰写或全文重写论文时加载——结构模板、各节字数分配与句式模式库
+description: 撰写或全文重写论文、按大纲逐节成文时触发；只润色措辞时不触发（走 academic-polish），只诊断问题不触发（走 paper-review）
 ---
 
 # 论文起草：结构与篇幅

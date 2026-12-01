@@ -1,6 +1,6 @@
 ---
 name: research-guidance
-description: 问研究方向、求推荐论文、找可接续工作时加载——基于多源文献检索的选题与接续建议流程
+description: 用户问某领域还有什么方向可做、求推荐可接续的论文、找接续点时触发；问「课题有没有人做过」时不触发（走 novelty-check），用户已定题要开写时不触发（走 paper-drafting）
 ---
 
 # 研究指导：问方向、荐论文、找接续点

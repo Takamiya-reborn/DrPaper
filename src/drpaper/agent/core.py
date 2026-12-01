@@ -14,6 +14,8 @@ from drpaper.agent.session import SessionStore
 from drpaper.agent.tools import ToolBox
 from drpaper.export.style_profile import StyleProfile
 from drpaper.literature.aggregator import default_aggregator
+from drpaper.nlu.clarify import PendingClarify, is_cancel, resolve_clarification
+from drpaper.nlu.router import render_block, understand
 from drpaper.llm.client import ChatCallbacks, LLMClient
 from drpaper.paper.draft import Draft
 from drpaper.skills.manager import SkillManager
@@ -61,6 +63,7 @@ class PaperAgent:
             state_snapshot=self._toolbox.state_block,
         )
         self._toolbox.compactor = self._compactor
+        self._pending_clarify: PendingClarify | None = None  # 澄清轮待合并状态
         resume_block = self._restore_session()
         self._toolbox.resume_block = resume_block
         self.resumed = bool(resume_block)  # 启动时是否从上次会话恢复（CLI 提示用）
@@ -116,12 +119,61 @@ class PaperAgent:
         """当前会话的草稿与文献库。"""
         return self._toolbox.draft
 
+    @property
+    def pending_clarification(self) -> str | None:
+        """澄清轮交互：待回答的澄清问题（无澄清轮时为 None）。"""
+        if self._pending_clarify is None:
+            return None
+        return self._pending_clarify.analysis.clarification.question
+
+    @property
+    def clarify_options(self) -> list[str]:
+        """澄清轮交互：当前澄清问题的选项（开放问题为空列表）。"""
+        if self._pending_clarify is None or self._pending_clarify.analysis.clarification is None:
+            return []
+        return self._pending_clarify.analysis.clarification.options
+
+    def cancel_clarification(self) -> None:
+        """放弃待回答的澄清轮，下一条输入按新指令处理。"""
+        self._pending_clarify = None
+
     def chat(self, user_input: str, callbacks: ChatCallbacks | None = None) -> str:
-        """处理一轮用户输入，返回最终回复文本。"""
+        """处理一轮用户输入，返回最终回复文本。
+
+        理解层先行：产出 <user_intent> 注块附在用户原文上方（原文逐字不动）；
+        必填槽位缺失时本轮不进主 agent，直接返回澄清问题（唯一强制接管场景）。
+        """
         self._toolbox.callbacks = callbacks  # 子代理透传工具事件、单独统计 token
         self._toolbox.note_user_turn()  # 真实用户输入解锁提纲确认（与压缩后的历史无关）
         self._compactor.usage_cb = callbacks.on_usage if callbacks else None
-        self.messages.append({"role": "user", "content": user_input})
+        answer = ""  # 澄清轮回答，随注块一起记入本轮消息
+        analysis = None
+        if self._pending_clarify is not None and is_cancel(user_input):
+            # 用户放弃澄清：清掉待合并状态，本轮不注块、原文直接进主 agent
+            self._pending_clarify = None
+        elif self._pending_clarify is not None:
+            pending = self._pending_clarify
+            self._pending_clarify = None
+            analysis = resolve_clarification(pending, user_input)
+            answer, user_input = user_input, pending.original_input
+        else:
+            analysis = understand(self.llm, user_input)
+
+        if analysis is not None and analysis.clarification is not None:
+            self._pending_clarify = PendingClarify(original_input=user_input, analysis=analysis)
+            question = analysis.clarification.question
+            self.messages.append({"role": "assistant", "content": question})
+            return question
+
+        # 用户原文不动，注块放其上方：[澄清回答] + <user_intent> + 原文
+        parts = []
+        if answer:
+            parts.append(answer)
+        block = render_block(analysis) if analysis else ""
+        if block:
+            parts.append(block)
+        parts.append(user_input)
+        self.messages.append({"role": "user", "content": "\n".join(parts)})
         reply = self.llm.chat(
             self.messages,
             TOOL_SCHEMAS,

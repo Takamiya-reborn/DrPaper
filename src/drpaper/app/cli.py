@@ -200,9 +200,16 @@ def main() -> None:
         print("\nDrPaper> ", end="", flush=True)
         try:
             agent.chat(user_input, callbacks=callbacks)
+            while agent.pending_clarification is not None:
+                answer = _ask_clarification(
+                    agent.pending_clarification, agent.clarify_options
+                )
+                agent.chat(answer, callbacks=callbacks)
         except KeyboardInterrupt:
+            agent.cancel_clarification()
             print("\n[已中断本轮，可继续输入]", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - 单轮异常不终止会话
+            agent.cancel_clarification()
             print(f"\n[本轮出错] {exc}", file=sys.stderr)
         finally:
             status.clear()
@@ -220,6 +227,17 @@ def main() -> None:
 def _print_stream(text: str) -> None:
     """流式打印模型正文输出。"""
     print(text, end="", flush=True)
+
+
+def _ask_clarification(question: str, options: list[str]) -> str:
+    """澄清轮交互：带选项时渲染选择菜单（可自行输入），否则自由输入。"""
+    print(f"\n{question}")
+    if options:
+        choices = [*options, "其他（自行输入）"]
+        idx = select_option("↑/↓ 选择，Enter 确认：", choices)
+        if idx < len(options):
+            return options[idx]
+    return input("请输入> ").strip()
 
 
 def _select_provider(candidates: list[str]) -> str:

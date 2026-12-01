@@ -1,6 +1,6 @@
 ---
 name: academic-polish
-description: 润色、改写、表达更学术时加载——学术语言规范与改写规则
+description: 用户要求润色、改写、降重、让表达更学术或调整措辞语气时触发；要求重写整篇论文结构时不触发（走 paper-drafting），要求列问题清单时不触发（走 paper-review）
 ---
 
 # 学术润色规范
