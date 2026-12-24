@@ -50,7 +50,7 @@ class IntentAnalysis:
 
 def parse_analysis(raw: str) -> IntentAnalysis:
     """从模型输出中解析理解结果；解析失败或结构非法时抛 ValueError。"""
-    data = _extract_json(raw)
+    data = extract_json(raw)
     raw_slots = data.get("slots") or {}
     clarification = data.get("clarification") or None
     return IntentAnalysis(
@@ -68,7 +68,7 @@ def parse_analysis(raw: str) -> IntentAnalysis:
     )
 
 
-def _extract_json(text: str) -> dict:
+def extract_json(text: str) -> dict:
     """定位首尾大括号截取 JSON；模型偶发包裹解释文字或代码围栏时仍可解析。"""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
