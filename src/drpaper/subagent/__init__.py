@@ -5,8 +5,8 @@
 写作返回章节摘要、审校返回意见列表，中间过程不进主对话。
 """
 
-from drpaper.agents.research.agent import ResearchAgent
-from drpaper.agents.reviewer.agent import ReviewerAgent
-from drpaper.agents.writer.agent import WriterAgent
+from drpaper.subagent.research.agent import ResearchAgent
+from drpaper.subagent.reviewer.agent import ReviewerAgent
+from drpaper.subagent.writer.agent import WriterAgent
 
 __all__ = ["ResearchAgent", "ReviewerAgent", "WriterAgent"]

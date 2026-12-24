@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from drpaper.agent.schemas import HINT_TOO_LONG, HINT_TOO_SHORT, TOOL_SCHEMAS
-from drpaper.agents.base import Subagent, error, result
+from drpaper.subagent.base import Subagent, error, result
 from drpaper.literature.present import paper_card
 from drpaper.llm.client import LLMClient
 from drpaper.llm.types import ChatCallbacks, ContextCompactor, Tool, ToolHandler

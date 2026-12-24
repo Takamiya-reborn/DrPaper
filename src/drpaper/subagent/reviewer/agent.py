@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from drpaper.agents.base import Subagent, error, result
+from drpaper.subagent.base import Subagent, error, result
 from drpaper.llm.client import LLMClient
 from drpaper.llm.types import ChatCallbacks, ContextCompactor, Tool
 
