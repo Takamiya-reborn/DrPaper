@@ -16,6 +16,7 @@ from drpaper.export.style_profile import StyleProfile
 from drpaper.literature.aggregator import default_aggregator
 from drpaper.nlu.clarify import PendingClarify, is_cancel, resolve_clarification
 from drpaper.nlu.router import render_block, understand
+from drpaper.nlu.state import update_state
 from drpaper.llm.client import ChatCallbacks, LLMClient
 from drpaper.paper.draft import Draft
 from drpaper.skills.manager import SkillManager
@@ -157,7 +158,7 @@ class PaperAgent:
             analysis = resolve_clarification(pending, user_input)
             answer, user_input = user_input, pending.original_input
         else:
-            analysis = understand(self.llm, user_input)
+            analysis = understand(self.llm, user_input, state=self._toolbox.nlu_state)
 
         if analysis is not None and analysis.clarification is not None:
             self._pending_clarify = PendingClarify(original_input=user_input, analysis=analysis)
@@ -169,7 +170,11 @@ class PaperAgent:
         parts = []
         if answer:
             parts.append(answer)
-        block = render_block(analysis) if analysis else ""
+        if analysis is not None:
+            deltas, carried = update_state(self._toolbox.nlu_state, analysis)
+            block = render_block(analysis, deltas=deltas, carried=carried)
+        else:
+            block = ""
         if block:
             parts.append(block)
         parts.append(user_input)

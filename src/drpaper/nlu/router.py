@@ -10,6 +10,7 @@ from drpaper.llm.client import LLMClient
 from drpaper.nlu.clarify import ensure_clarification
 from drpaper.nlu.prompts import NLU_SYSTEM_PROMPT
 from drpaper.nlu.schemas import IntentAnalysis, parse_analysis
+from drpaper.nlu.state import ConversationState, render_state
 
 # 短而明确的接续输入直接放行，不消耗理解层调用
 _SKIP_INPUTS = {
@@ -19,27 +20,46 @@ _SKIP_INPUTS = {
 }
 
 
-def understand(llm: LLMClient, user_input: str, state: object | None = None) -> IntentAnalysis | None:
+def understand(
+    llm: LLMClient, user_input: str, state: ConversationState | None = None
+) -> IntentAnalysis | None:
     """抽取意图与槽位；接续输入或失败时返回 None（不注块，直接放行）。
 
-    state 是跨轮槽位记忆的接入点（P3），当前轮仅做单条输入抽取。
+    state 非空时把已确认槽位作为上下文带给理解层，支持增量消解
+    （「换个方向」「字数改为 8000」只改对应槽位，未提及的沿用旧值）。
     """
     if _is_continuation(user_input):
         return None
+    content = user_input
+    known = render_state(state) if state else ""
+    if known:
+        content = (
+            f"<known_slots>\n{known}\n"
+            "（以上为此前各轮已确认的槽位。只抽取本条输入中明确给出或修改的槽位，"
+            "本条未提及的槽位填 null，不要照抄旧值；本条不是新课题时不判必填缺失。）\n"
+            "</known_slots>\n"
+            f"{user_input}"
+        )
     try:
         raw = llm.complete(
             [
                 {"role": "system", "content": NLU_SYSTEM_PROMPT},
-                {"role": "user", "content": user_input},
+                {"role": "user", "content": content},
             ]
         )
-        return ensure_clarification(parse_analysis(raw))
+        return ensure_clarification(parse_analysis(raw), state)
     except Exception:  # noqa: BLE001 - 理解层失败不阻断对话，退回主模型自行判断
         return None
 
 
-def render_block(analysis: IntentAnalysis) -> str:
-    """渲染 <user_intent> 注块，附在用户原文上方；无可注内容返回空串。"""
+def render_block(
+    analysis: IntentAnalysis, deltas: list[str] | None = None, carried: str = ""
+) -> str:
+    """渲染 <user_intent> 注块，附在用户原文上方；无可注内容返回空串。
+
+    deltas 是状态合并的变化说明（如 topic: 换为「多模态幻觉」(原: ...)），
+    carried 是本轮未提及、从状态延续的槽位。
+    """
     lines = [f"intent: {analysis.intent} (confidence: {analysis.confidence})"]
     slots = analysis.slots
     slot_parts = []
@@ -55,6 +75,10 @@ def render_block(analysis: IntentAnalysis) -> str:
         lines.append("slots: " + "; ".join(slot_parts))
     if slots.constraints:
         lines.append("constraints: " + "；".join(slots.constraints))
+    if deltas:
+        lines.append("changed: " + "；".join(deltas))
+    if carried:
+        lines.append("carried: " + carried)
     if analysis.confidence == "low":
         lines.append("note: 理解层置信度较低，请以用户原文为准，必要时向用户确认。")
     if len(lines) == 1:

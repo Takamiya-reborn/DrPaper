@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from drpaper.nlu.schemas import Clarification, IntentAnalysis, Slots
+from drpaper.nlu.state import ConversationState
 
 # 这些 intent 缺少对应槽位时强制澄清；review/polish 缺文本依赖主模型兜底追问，
 # 避免多轮指代（「改一下刚才那篇」）造成误澄清
@@ -35,14 +36,26 @@ class PendingClarify:
     analysis: IntentAnalysis
 
 
-def compute_missing(intent: str, slots: Slots) -> list[str]:
-    """按 intent 计算缺失的必填槽位（代码侧兜底，不信任模型自报）。"""
-    return [slot for slot in REQUIRED_SLOTS.get(intent, ()) if not _slot_filled(slot, slots)]
+def compute_missing(
+    intent: str, slots: Slots, state: ConversationState | None = None
+) -> list[str]:
+    """按 intent 计算缺失的必填槽位（代码侧兜底，不信任模型自报）。
+
+    state 非空时把跨轮槽位一并计入：增量输入（「字数改为 8000」）未带
+    topic 不算缺失，否则会触发多余的澄清轮。
+    """
+    return [
+        slot
+        for slot in REQUIRED_SLOTS.get(intent, ())
+        if not _slot_filled(slot, slots) and not _state_filled(slot, state)
+    ]
 
 
-def ensure_clarification(analysis: IntentAnalysis) -> IntentAnalysis:
+def ensure_clarification(
+    analysis: IntentAnalysis, state: ConversationState | None = None
+) -> IntentAnalysis:
     """校准缺失槽位与澄清问题：信息已全则撤掉澄清，缺失且模型没给问题则生成兜底问题。"""
-    missing = compute_missing(analysis.intent, analysis.slots)
+    missing = compute_missing(analysis.intent, analysis.slots, state)
     if not missing:
         return replace(analysis, missing_required=[], clarification=None)
     clarification = analysis.clarification
@@ -86,6 +99,18 @@ def _slot_filled(slot: str, slots: Slots) -> bool:
         return bool(slots.doc_type)
     if slot == "word_count":
         return slots.word_count is not None
+    return False
+
+
+def _state_filled(slot: str, state: ConversationState | None) -> bool:
+    if state is None:
+        return False
+    if slot == "topic":
+        return bool(state.topic)
+    if slot == "doc_type":
+        return bool(state.doc_type)
+    if slot == "word_count":
+        return state.word_count is not None
     return False
 
 
