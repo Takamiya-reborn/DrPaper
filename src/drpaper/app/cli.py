@@ -9,12 +9,26 @@ import random
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 
 from drpaper.agent.core import PaperAgent
-from drpaper.app.config import configured_providers, detect_provider, load_config
+from drpaper.app.config import (
+    configured_providers,
+    detect_provider,
+    interactive_setup,
+    load_config,
+)
+from drpaper.app.input_box import (
+    SLASH_COMMANDS,
+    ExitInput,
+    InputCancelled,
+    make_input_box,
+    parse_slash,
+)
 from drpaper.app.phrases import WORKING_PHRASES
 from drpaper.app.selector import select_option
+from drpaper.runtime import user_resource_path
 from drpaper.export.style_profile import load_profile
 from drpaper.llm.client import ChatCallbacks, LLMClient
 
@@ -35,11 +49,25 @@ WELCOME = """\
   能接着往下做的论文，并给出具体接续点；问"这个课题有没有人做过"会走课题查新。
 - 多轮修改与提问：生成后可继续要求修改，或提问"摘要怎么写"之类的方法问题。
 
+输入技巧：整段论文原文（含换行）可直接粘贴；手动换行用行尾 \\ 或 Alt+Enter；
+↑/↓ 翻输入历史；/help 查看命令。
+
 示例输入：研究方向是大语言模型，课题是"检索增强生成缓解大模型幻觉"，正文 5000 字左右。
 指导示例：大语言模型在教育领域还有什么方向可做？推荐几篇能接着做的论文。
 
-输入 exit 或按 Ctrl+C 退出。
+/exit 或 Ctrl+D 退出；输入中按 Ctrl+C 只清空当前输入。
 """
+
+
+def _slash_help() -> str:
+    """斜杠命令帮助文本（与注册表同源，避免两处维护）。"""
+    lines = ["斜杠命令："]
+    lines.extend(f"  {name}  {desc}" for name, desc in SLASH_COMMANDS.items())
+    return "\n".join(lines)
+
+
+def _clear_screen() -> None:
+    print("\033[2J\033[H", end="")
 
 
 def _parse_args() -> argparse.Namespace:
@@ -126,12 +154,39 @@ def _use_utf8_stdio() -> None:
 
 def main() -> None:
     """启动交互式会话。"""
+    try:
+        _run()
+    except SystemExit as exc:
+        _report_exit(exc)
+    except Exception:  # noqa: BLE001 - 双击 exe 时未预期异常也要能读到 traceback
+        traceback.print_exc()
+        _report_exit(SystemExit(1))
+
+
+def _report_exit(exc: SystemExit) -> None:
+    """退出前把信息打全并在双击场景停住窗口，否则窗口随进程关闭、提示无人可见。"""
+    code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    if isinstance(exc.code, str) and exc.code.strip():
+        print(f"\n{exc.code}", file=sys.stderr)
+    if getattr(sys, "frozen", False):  # 打包运行（双击 exe）才需要停住
+        try:
+            input("\n按回车键关闭窗口…")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    sys.exit(code)
+
+
+def _run() -> None:
+    """启动流程主体：配置装配 → 会话创建 → REPL 循环。"""
     _use_utf8_stdio()
     os.system("")  # 启用 Windows 终端的 ANSI 转义
     args = _parse_args()
     provider = detect_provider()
-    if provider is None and len(configured_providers()) > 1:
-        provider = _select_provider(configured_providers())
+    if provider is None:
+        if len(configured_providers()) > 1:
+            provider = _select_provider(configured_providers())
+        elif not configured_providers() and interactive_setup():
+            provider = detect_provider()  # 向导已写好 .env，重新识别
     config = load_config(provider)
     profile = load_profile()
     agent = PaperAgent(
@@ -169,15 +224,26 @@ def main() -> None:
     print(WELCOME)
     print(f"当前排版规范：{profile.name}\n")
     round_usage = {"prompt": 0, "completion": 0}
+    box = make_input_box(user_resource_path(".input_history"))
     while True:
+        print()
         try:
-            user_input = input("\n你> ").strip()
-        except (KeyboardInterrupt, EOFError):
+            user_input = box.read().strip()
+        except InputCancelled:
+            continue  # Ctrl+C 只清空当前输入，会话保留
+        except ExitInput:
             print("\n再见，祝写作顺利！")
             break
         if not user_input:
             continue
-        if user_input.lower() in {"exit", "quit"}:
+        command = parse_slash(user_input)
+        if command == "/help":
+            print(_slash_help())
+            continue
+        if command == "/clear":
+            _clear_screen()
+            continue
+        if command == "/exit" or user_input.lower() in {"exit", "quit"}:
             print("再见，祝写作顺利！")
             break
 

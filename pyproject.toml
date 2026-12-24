@@ -13,6 +13,7 @@ dependencies = [
     "latex2mathml>=3.81.1",
     "mathml2omml>=0.0.2",
     "openai>=3.23.0",
+    "prompt-toolkit>=3.0",
     "pylatex>=1.4.2",
     "python-docx>=1.2.0",
     "python-dotenv>=1.1.0",

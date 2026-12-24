@@ -107,6 +107,54 @@ def _sole_provider() -> str:
     raise SystemExit(f"检测到多个 API 密钥（{keys}），请仅保留一个或通过启动菜单选择")
 
 
+def interactive_setup() -> bool:
+    """首次配置向导：逐字段引导用户填写，写 .env 成功返回 True。
+
+    必填项（API 密钥、模型名）留空视为放弃：生成模板后返回 False，走
+    非交互的兜底报错；可选字段（接口地址）留空即官方接口，不写入文件。
+    """
+    from drpaper.app.selector import ask_text, select_option, success
+
+    print()
+    try:
+        index = select_option("选择接口类型", [
+            "OpenAI 兼容（OpenAI 官方及第三方兼容服务）",
+            "Anthropic 原生接口",
+        ])
+    except KeyboardInterrupt:  # Esc / Ctrl+C 取消向导，按放弃处理
+        index = None
+    if index is None:
+        _ensure_env_template()
+        print("\n已退出配置向导：生成 .env 模板，手动编辑后重新启动即可。")
+        return False
+    provider = ("openai", "anthropic")[index]
+    api_key = ask_text(f"{provider.upper()} API 密钥（必填）", password=True)
+    model = ask_text("模型名称（必填，如 gpt-4o-mini / claude-sonnet-4-5 或服务商支持的名称）")
+    if not api_key or not model:
+        _ensure_env_template()
+        print("\n必填项留空：已生成 .env 模板，手动编辑后重新启动即可。")
+        return False
+    base_url = ask_text("接口地址（可选，官方接口直接回车）")
+    _write_env(provider=provider, api_key=api_key, model=model, base_url=base_url)
+    success(f"配置已写入 {ENV_PATH}，正在启动…")
+    return True
+
+
+def _write_env(provider: str, api_key: str, model: str, base_url: str) -> None:
+    """把向导采集的配置写成 .env；未填写的另一 provider 密钥与地址以注释占位。"""
+    other_key = "ANTHROPIC_API_KEY" if provider == "openai" else "OPENAI_API_KEY"
+    url_name = f"{provider.upper()}_BASE_URL"
+    lines = [
+        "# DrPaper 配置文件（首次配置向导生成，可随时手动修改）",
+        f"CURRENT_MODEL={model}",
+        f"{provider.upper()}_API_KEY={api_key}",
+        f"# {other_key}=",
+        "# 可选：接口地址（官方接口留空；第三方兼容服务填完整根地址）",
+        f"{url_name}={base_url}" if base_url else f"# {url_name}=",
+    ]
+    ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def _ensure_env_template() -> bool:
     """运行目录没有 .env 时生成配置模板；已存在则不动，返回是否新生成。"""
     if ENV_PATH.exists():
