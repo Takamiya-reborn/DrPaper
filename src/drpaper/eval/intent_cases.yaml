@@ -1,0 +1,126 @@
+# 意图回归集（规划 P4）：中文口语输入，防止理解层提示词改动造成能力退化。
+#
+# 字段说明：
+#   input   必填，用户原文（评测时逐字送入理解层）
+#   intent  期望意图；指代/增量类用例省略此字段（只评槽位与澄清，不评意图命中）
+#   slots   期望槽位（只评列出的项）：topic / doc_type / word_count /
+#           constraints（期望项须全部出现在抽取结果中）/ paper_text_present
+#   clarify 期望是否触发澄清（缺省 false；信息已全却追问计为误澄清）
+#   given   预置对话状态（指代类用例），键同 ConversationState
+#
+# 目标基线（intent_eval.py 校验）：intent 命中 ≥ 90%，槽位抽取 ≥ 85%，误澄清 ≤ 10%。
+cases:
+  # ---- 明确指令 ----
+  - input: 研究方向是大语言模型，课题是检索增强生成缓解大模型幻觉，正文5000字左右
+    intent: draft
+    slots: {topic: 检索增强生成缓解大模型幻觉, word_count: 5000, doc_type: 论文}
+  - input: 帮我写一篇关于知识图谱构建的论文，8000字
+    intent: draft
+    slots: {topic: 知识图谱构建, word_count: 8000, doc_type: 论文}
+  - input: 我要写毕业论文，题目是基于深度学习的中文情感分析
+    intent: draft
+    slots: {topic: 基于深度学习的中文情感分析, doc_type: 论文}
+  - input: 写一篇5000字的论文，主题是Transformer在时间序列预测中的应用，不要批注
+    intent: draft
+    slots: {topic: Transformer在时间序列预测中的应用, word_count: 5000, doc_type: 论文, constraints: [不要批注]}
+  - input: 写一份综述，主题是多模态大模型的幻觉问题，1.5万字
+    intent: lit_review
+    slots: {topic: 多模态大模型的幻觉问题, word_count: 15000, doc_type: 综述}
+  - input: 帮我梳理一下联邦学习隐私保护方向的研究现状，写成综述
+    intent: lit_review
+    slots: {topic: 联邦学习隐私保护, doc_type: 综述}
+  - input: 综述一下图神经网络在药物发现中的应用，重点放在方法对比，8000字
+    intent: lit_review
+    slots: {topic: 图神经网络在药物发现中的应用, word_count: 8000, doc_type: 综述, constraints: [重点放在方法对比]}
+  - input: 这个课题有没有人做过：基于图神经网络的推荐系统
+    intent: novelty
+    slots: {topic: 基于图神经网络的推荐系统}
+  - input: 帮我查新，课题是大模型自动生成代码的安全性
+    intent: novelty
+    slots: {topic: 大模型自动生成代码的安全性}
+  - input: 评估一下这个课题值不值得做：基于区块链的电子病历共享
+    intent: novelty
+    slots: {topic: 基于区块链的电子病历共享}
+  - input: 这段帮我看看有没有问题：过拟合是深度学习中非常重要的问题。
+    intent: review
+    slots: {paper_text_present: true}
+  - input: 审一下我导师发我的这篇论文，指出方法论上的缺陷
+    intent: review
+  - input: 帮我看看这篇论文的问题在哪
+    intent: review
+  - input: 帮我把这段话润色得更学术：我们做实验发现效果很好。
+    intent: polish
+    slots: {paper_text_present: true}
+  - input: 用学术语言改写这段：实验表明我们的方法效果不错，还挺稳定的。
+    intent: polish
+    slots: {paper_text_present: true}
+
+  # ---- 歧义与反例 ----
+  - input: 大语言模型在教育领域还有什么方向可做
+    intent: guidance   # novelty 反例：问方向不是查新
+  - input: 我研究图像识别，下一步可以做什么题目
+    intent: guidance
+  - input: 有没有适合硕士毕业论文的深度学习方向
+    intent: guidance
+  - input: 这个方向现在研究的人多吗：大模型蒸馏
+    intent: novelty
+    slots: {topic: 大模型蒸馏}
+
+  # ---- 提问与闲聊 ----
+  - input: 摘要怎么写才吸引人
+    intent: qa
+  - input: 引言一般要写几段
+    intent: qa
+  - input: 参考文献用什么格式
+    intent: qa
+  - input: 创新点应该怎么提炼
+    intent: qa
+  - input: 我论文的数据分析部分应该用什么工具
+    intent: qa
+  - input: 你好呀
+    intent: chit_chat
+  - input: 今天天气怎么样
+    intent: chit_chat
+  - input: 讲个笑话
+    intent: chit_chat
+  - input: 在吗
+    intent: chit_chat
+  - input: 哈哈，笑死我了
+    intent: chit_chat
+
+  # ---- 信息不全，应触发澄清 ----
+  - input: 帮我写一篇论文
+    intent: draft
+    clarify: true
+  - input: 帮我做一下查新
+    intent: novelty
+    clarify: true
+  - input: 帮我写一份综述
+    intent: lit_review
+    clarify: true
+  - input: 我想写论文，但还没想好题目
+    intent: draft
+    clarify: true
+
+  # ---- 指代/增量（预置状态；只评槽位与澄清，不评意图）----
+  - input: 字数改为8000
+    given: {topic: 多模态幻觉, doc_type: 论文}
+    slots: {word_count: 8000}
+  - input: 换个方向，写多模态幻觉检测
+    given: {topic: RAG缓解幻觉, doc_type: 论文, word_count: 5000}
+    slots: {topic: 多模态幻觉检测}
+  - input: 改成综述
+    given: {topic: 多模态幻觉}
+    slots: {doc_type: 综述}
+  - input: 重点放在方法节
+    given: {topic: 多模态幻觉, doc_type: 论文, constraints: [不要批注]}
+    slots: {constraints: [重点放在方法节]}
+  - input: 题目改成基于预训练模型的中文情感分析
+    given: {topic: 基于深度学习的中文情感分析}
+    slots: {topic: 基于预训练模型的中文情感分析}
+  - input: 帮我查一下这个课题有没有人做过
+    intent: novelty
+    given: {topic: 多模态幻觉, doc_type: 论文, word_count: 5000}
+  - input: 再帮我润色润色刚才那段
+    intent: polish
+    given: {topic: 多模态幻觉, doc_type: 论文}

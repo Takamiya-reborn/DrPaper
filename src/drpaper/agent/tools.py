@@ -6,7 +6,7 @@ ToolBox 只做参数解析与结果装配，具体能力分层委托：
 公式转换 export.math、LaTeX 渲染 export.tex_writer；
 流程阶段文档按需注入 workflows.manager；任务清单 agent.todo 随会话快照
 （agent.session）持久化，每次工具调用后落盘，支撑断点续跑；
-系统性调研、逐节写作与审校分别委托 agents/ 下的三个子代理，
+系统性调研、逐节写作与审校分别委托 subagent/ 下的三个子代理，
 主对话只回收结构化摘要，不持有子代理的中间过程。
 """
 
@@ -32,10 +32,11 @@ from drpaper.agent.schemas import (
 )
 from drpaper.agent.session import SessionStore
 from drpaper.agent.todo import TodoList
-from drpaper.agents import ResearchAgent, ReviewerAgent, WriterAgent
+from drpaper.subagent import ResearchAgent, ReviewerAgent, WriterAgent
 from drpaper.eval import run_evaluation
 from drpaper.eval.claims import scan_claims
 from drpaper.eval.config import EvalConfig, load_baseline, load_eval_config
+from drpaper.eval.intent_eval import check_targets, load_cases, render_report, run_intent_eval
 from drpaper.eval.tasks import HARD_KINDS
 from drpaper.export.docx_writer import export_docx
 from drpaper.export.naming import sanitize_filename
@@ -46,6 +47,8 @@ from drpaper.literature.base import SearchProvider
 from drpaper.literature.present import paper_card
 from drpaper.llm.client import ChatCallbacks, LLMClient
 from drpaper.llm.types import ContextCompactor
+from drpaper.nlu.rewrite import rewrite_queries
+from drpaper.nlu.state import ConversationState, render_state
 from drpaper.paper.draft import Draft, Section, parse_outline
 from drpaper.paper.markdown_parser import TableNode, extract_citations, parse
 from drpaper.paper.metrics import MetricStore, estimate_graded, expected_cell_errors
@@ -90,6 +93,7 @@ class ToolBox:
     compactor: ContextCompactor | None = None
     research_notes: list[dict[str, Any]] = field(default_factory=list)  # 调研资料卡（编号+标题+要点）
     section_digests: dict[str, str] = field(default_factory=dict)  # 各节内容摘要（主循环持有的"各章摘要"）
+    nlu_state: ConversationState = field(default_factory=ConversationState)  # 跨轮槽位记忆（nlu/state），随快照持久化
     subagent_usage: dict[str, int] = field(
         default_factory=lambda: {"prompt": 0, "completion": 0}
     )  # 子代理 token 用量（与主循环分开统计）
@@ -114,6 +118,7 @@ class ToolBox:
             "review_draft": self._review_draft,
             "finish_draft": self._finish_draft,
             "evaluate_draft": self._evaluate_draft,
+            "run_intent_eval": self._run_intent_eval,
             "remove_papers": self._remove_papers,
             "export_docx": self._export_docx,
             "load_skill": self._load_skill,
@@ -156,7 +161,11 @@ class ToolBox:
         register = args.get("register", True) is not False
         # 已入库的文献只回编号，避免重复检索把完整记录再灌一遍历史
         known = {p.uid for p in self.draft.references} if register else set()
-        papers = self.provider.search(query, max_results)
+        # 中文检索词先经改写层拆成英文变体计划，英文原样透传；聚合器支持
+        # 多计划时用 search_multi，否则退回单条直传（协议外实现兜底）
+        plans = rewrite_queries(query, self.llm)
+        multi = getattr(self.provider, "search_multi", None)
+        papers = multi(plans, max_results) if multi else self.provider.search(query, max_results)
         numbers = self.draft.add_papers(papers) if register else None
         results = []
         for paper in papers:
@@ -173,7 +182,10 @@ class ToolBox:
             if register:
                 record["index"] = numbers[paper.uid]
             results.append(record)
-        return _result(query=query, results=results)
+        # 改写生效时回传实际执行的检索词，让模型知道变体已覆盖，避免重复检索
+        queries = [plan.query for plan in plans]
+        extra = {"queries": queries} if queries != [query] else {}
+        return _result(query=query, results=results, **extra)
 
     # ---- 目标字数 ----
 
@@ -437,6 +449,9 @@ class ToolBox:
         压缩后不遗忘已确认的提纲、字数要求与引用编号。
         """
         parts: list[str] = []
+        known = render_state(self.nlu_state)
+        if known:
+            parts.append(f"用户已确认的任务槽位（后续轮次沿用）：{known}")
         if self.todo.steps:
             parts.append(f"任务清单（{self.todo.progress()}）：\n{self.todo.render()}")
         if self.draft.title:
@@ -586,6 +601,35 @@ class ToolBox:
             data["hint"] = HINT_UNQUANTIFIED
         return _result(**data)
 
+    def _run_intent_eval(self, args: dict[str, Any]) -> str:
+        """跑意图回归集评测：逐条真实调用理解层，落盘报告并返回指标与达标结论。"""
+        limit = args.get("limit")
+        try:
+            cases = load_cases()
+            if limit is not None:
+                cases = cases[: max(1, int(limit))]
+        except (TypeError, ValueError):
+            return _error("limit 必须是正整数")
+        metrics = run_intent_eval(self.llm, cases)
+        report = render_report(metrics)
+        out_dir = Path(self.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / "intent_eval.json"
+        path.write_text(
+            json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        baseline_ok = not check_targets(metrics)
+        return _result(
+            n_cases=metrics["n_cases"],
+            intent_rate=metrics["intent_rate"],
+            slot_rate=metrics["slot_rate"],
+            false_clarify_rate=metrics["false_clarify_rate"],
+            baseline_ok=baseline_ok,
+            report=report,
+            path=str(path),
+            hint=None if baseline_ok else "未达标项详见 report；请检查近期对理解层提示词的改动",
+        )
+
     def _expected_value_errors(self) -> list[str]:
         """校验全文表格中的†单元格都原样来自 estimate_metric 的返回。"""
         cells = [
@@ -685,6 +729,7 @@ class ToolBox:
             "research_notes": self.research_notes,
             "section_digests": self.section_digests,
             "issued_cells": self._issued_cells,
+            "nlu_state": self.nlu_state.to_json(),
         }
 
     def restore(self, state: dict[str, Any]) -> None:
@@ -706,6 +751,7 @@ class ToolBox:
             self.section_digests = state["section_digests"]
         if isinstance(state.get("issued_cells"), list):
             self._issued_cells = state["issued_cells"]
+        self.nlu_state = ConversationState.from_json(state.get("nlu_state"))
 
     def _progress(self) -> str:
         missing = self.draft.missing_sections()

@@ -264,6 +264,24 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "run_intent_eval",
+            "description": "跑意图理解回归评测：用内置中文口语用例集逐条检验意图路由、槽位抽取与澄清触发，"
+            "报告三项指标并与基线对比。用户要求「评测/检查你的理解能力」「跑一下意图评测」时调用。"
+            "每条用例是一次真实模型调用，快速抽查传 limit（如 10），完整回归不传或传全部条数。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "description": "只跑前 N 条用例（快速抽查）；省略则跑全量",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "export_docx",
             "description": "把当前论文导出为规范排版的 Word 文档、可编译的 .tex 源码，"
             "并生成可直接交给 PPT Agent 的 ppt_outline.json 和 ppt_outline.md；不输出原稿文件。"
