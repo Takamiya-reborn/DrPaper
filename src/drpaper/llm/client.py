@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass
 from functools import cached_property
@@ -24,6 +25,11 @@ from openai import (
 from drpaper.llm import anthropic_backend
 from drpaper.llm.types import ChatCallbacks, ContextCompactor, Message, Tool, ToolHandler
 
+try:  # openai 3.x 起底层为 httpx2；旧版本依赖 httpx，接口一致
+    import httpx2 as _httpx
+except ImportError:  # pragma: no cover - 取决于所装 openai 版本
+    import httpx as _httpx
+
 __all__ = ["ChatCallbacks", "LLMClient", "Message", "Tool", "ToolHandler"]
 
 # 瞬时异常：指数退避重试（两套 SDK 的异常合并，请求路径只会抛出其一）
@@ -35,6 +41,11 @@ _TRANSIENT_ERRORS = (
     *anthropic_backend.TRANSIENT_ERRORS,
 )
 _BAD_REQUEST_ERRORS = (OpenAIBadRequestError, anthropic_backend.BadRequestError)
+
+
+def _env_flag(name: str) -> bool:
+    """环境变量开关：值为 1/true/yes（不区分大小写）时为真。"""
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes")
 
 _MAX_ATTEMPTS = 3      # 单次请求最大尝试次数
 _EMPTY_REPLIES = 2     # 空回复最多重试次数
@@ -61,13 +72,29 @@ class LLMClient:
     base_url: str
     model: str
     provider: str = "openai"  # openai（含兼容接口）| anthropic
+    # 单请求超时：端点故障时快速失败进入上层重试/降级，不沿用 SDK 默认 600s——
+    # 那会把一次挂起放大成十几分钟的假死（流式请求的超时是 chunk 间空闲上限）
+    request_timeout: float = 120.0
 
     @cached_property
     def _client(self) -> OpenAI | Any:
         """复用同一客户端，避免每轮对话重建 HTTP 连接池。"""
         if self.provider == "anthropic":
-            return anthropic_backend.create_client(self.api_key, self.base_url)
-        return OpenAI(api_key=self.api_key, base_url=self.base_url or None)
+            return anthropic_backend.create_client(
+                self.api_key, self.base_url, timeout=self.request_timeout
+            )
+        # 默认绕开环境/系统代理：Windows 系统代理（注册表）开着但代理不转发时，
+        # httpx 的 trust_env 会让所有请求挂到超时。确需代理出网的用户设
+        # DRPAPER_TRUST_ENV_PROXY=1 显式启用。
+        trust_env = _env_flag("DRPAPER_TRUST_ENV_PROXY")
+        http_client = _httpx.Client(trust_env=trust_env, timeout=self.request_timeout)
+        return OpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url or None,
+            timeout=self.request_timeout,
+            max_retries=0,  # 重试策略归上层（瞬时错误指数退避），SDK 层不再叠加
+            http_client=http_client,
+        )
 
     def __post_init__(self) -> None:
         # 个别兼容服务不支持 stream_options，报错后降级并记住，会话内不再携带

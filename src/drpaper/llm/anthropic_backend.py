@@ -26,6 +26,11 @@ from anthropic import (
 
 from drpaper.llm.types import ChatCallbacks, Message, Tool
 
+try:  # SDK 底层为 httpx2；旧版本依赖 httpx，接口一致
+    import httpx2 as _httpx
+except ImportError:  # pragma: no cover - 取决于所装 SDK 版本
+    import httpx as _httpx
+
 TRANSIENT_ERRORS = (
     APIConnectionError,
     APITimeoutError,
@@ -36,9 +41,20 @@ TRANSIENT_ERRORS = (
 _MAX_OUTPUT_TOKENS = 16384  # max_tokens 为 Anthropic 必填参数，取当前全系模型都支持的量级
 
 
-def create_client(api_key: str, base_url: str) -> Anthropic:
-    """创建 Anthropic 客户端；base_url 仅在走代理/网关时非空。"""
-    return Anthropic(api_key=api_key, base_url=base_url or None)
+def create_client(
+    api_key: str, base_url: str, timeout: float = 120.0, trust_env: bool = False
+) -> Anthropic:
+    """创建 Anthropic 客户端；base_url 仅在走代理/网关时非空。
+
+    超时与代理口径与 openai 路径一致（见 LLMClient）：默认绕开环境/系统代理，
+    避免 Windows 系统代理不转发时请求挂死。
+    """
+    return Anthropic(
+        api_key=api_key,
+        base_url=base_url or None,
+        timeout=timeout,
+        http_client=_httpx.Client(trust_env=trust_env, timeout=timeout),
+    )
 
 
 def consume_stream(
