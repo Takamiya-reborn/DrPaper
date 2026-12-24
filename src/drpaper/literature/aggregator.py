@@ -11,6 +11,9 @@
 跨源去重：有 DOI 用归一化 DOI 作 uid（OpenAlex 与 Semantic Scholar 都提供），
 否则用归一化标题兜底。已知局限：arXiv 预印本与其正式版仅当标题归一化一致时
 才能去重，不一致时会各留一条，由文献库的 uid 去重兜底。
+
+search_multi 面向 nlu/rewrite.py 的改写层：一条课题拆出的多个变体查询逐计划
+检索并共享去重池与配额账本，变体只在之前的计划不足时才消耗调用。
 """
 
 from __future__ import annotations
@@ -60,9 +63,36 @@ class LiteratureAggregator:
 
     def search(self, query: str, max_results: int) -> list[Paper]:
         """分层检索：逐层调用源并去重合并，达标即止，用户文献前置后按权威分截断。"""
-        target = max_results
         pool: dict[tuple[str, str], _Entry] = {}
-        for group in self._tier_groups():
+        self._search_tiered(query, self._providers, max_results, pool)
+        return self._rank(pool)
+
+    def search_multi(self, plans: Sequence[Any], max_results: int) -> list[Paper]:
+        """多计划检索（配合 nlu/rewrite.py 的改写层）：逐计划检索并共享去重池。
+
+        计划可以是带 query/source 属性的 QueryPlan 或纯字符串（视为 all）；
+        指定源的计划只调用该源。去重池达到目标条数后不再消耗后续计划的
+        配额——前面的计划足够时变体不产生额外调用，不够时由变体补足。
+        """
+        pool: dict[tuple[str, str], _Entry] = {}
+        for plan in plans:
+            if len(pool) >= max_results:
+                break
+            query, source = _plan_fields(plan)
+            if not query:
+                continue
+            self._search_tiered(query, self._providers_for(source), max_results, pool)
+        return self._rank(pool)
+
+    def _search_tiered(
+        self,
+        query: str,
+        providers: Sequence[tuple[Any, SourceConfig]],
+        target: int,
+        pool: dict[tuple[str, str], _Entry],
+    ) -> None:
+        """在一组源上分层检索：达标（条数或权威分）即不再调用更低层。"""
+        for group in self._tier_groups(providers):
             self._search_group(query, group, target, pool)
             # 去重后已够目标条数，或权威分达到门槛，不再调用更低层
             if len(pool) >= target:
@@ -71,13 +101,24 @@ class LiteratureAggregator:
                 best = max(entry.score for entry in pool.values())
                 if best >= self._min_authority_score:
                     break
+
+    def _rank(self, pool: dict[tuple[str, str], _Entry]) -> list[Paper]:
+        """用户文献前置，其余按权威分降序截断到 max_total。"""
         ranked = sorted(pool.values(), key=lambda e: (not e.priority, -e.score))
         return [entry.paper for entry in ranked[: self._max_total]]
 
-    def _tier_groups(self) -> list[list[tuple[Any, SourceConfig]]]:
+    def _providers_for(self, source: str) -> list[tuple[Any, SourceConfig]]:
+        """取定向源集合：all 返回全部，否则按源名过滤。"""
+        if source == "all":
+            return list(self._providers)
+        return [(p, c) for p, c in self._providers if c.name == source]
+
+    def _tier_groups(
+        self, providers: Sequence[tuple[Any, SourceConfig]] | None = None
+    ) -> list[list[tuple[Any, SourceConfig]]]:
         """把已排序的源按 tier 分组，保持组内 weight 降序。"""
         groups: list[list[tuple[Any, SourceConfig]]] = []
-        for provider, config in self._providers:
+        for provider, config in self._providers if providers is None else providers:
             if not groups or groups[-1][0][1].tier != config.tier:
                 groups.append([(provider, config)])
             else:
@@ -129,6 +170,15 @@ class LiteratureAggregator:
             existing.paper = _fill(keep, other)
             existing.score = max(existing.score, score)
             existing.priority = existing.priority or priority
+
+
+def _plan_fields(plan: Any) -> tuple[str, str]:
+    """读取一条检索计划：兼容 QueryPlan（.query/.source）与纯字符串（视为 all）。"""
+    if isinstance(plan, str):
+        return plan.strip(), "all"
+    query = str(getattr(plan, "query", "") or "").strip()
+    source = str(getattr(plan, "source", "all") or "all")
+    return query, source
 
 
 def _dedupe_key(paper: Paper) -> tuple[str, str]:
