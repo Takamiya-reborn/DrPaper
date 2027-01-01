@@ -154,9 +154,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": "提纲经用户确认后调用，解锁逐节写作（submit_section）。"
             "仅在用户对提纲明确表态后调用：「可以」「没问题，开始写」视为确认；"
             "用户要求修改时按意见调整并重新 begin_draft，再次请求确认；"
-            "用户明确要求跳过确认直接写时也可调用。"
-            "提纲提交后的同一轮内用户尚未回应，调用会被拒绝。",
-            "parameters": {"type": "object", "properties": {}},
+            "用户明确要求跳过确认直接写时也可调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_approved": {
+                        "type": "boolean",
+                        "description": "用户是否已在最近的消息中明确认可该提纲；"
+                        "仅真实用户表态（而非你自己的判断）才可传 true，"
+                        "用户尚未回应提纲时传 true 会被拒绝",
+                    },
+                },
+                "required": ["user_approved"],
+            },
         },
     },
     {
@@ -226,7 +236,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "finish_draft",
-            "description": "全部节提交后调用：校验各节齐全、总字数、引用一致性与比较性断言量化，拼接全文。通过后才可 evaluate_draft 或 export_docx。",
+            "description": "全部节提交后调用：校验各节齐全、总字数、引用一致性与比较性断言量化，拼接全文。通过后才可 evaluate_draft 或 get_draft。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -234,7 +244,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "remove_papers",
-            "description": "从文献库移除未使用的文献（按编号），编号会重排。导出被阻止且提示有未引用编号时调用，"
+            "description": "从文献库移除未使用的文献（按编号），编号会重排。finish_draft 提示有未引用编号时调用，"
             "之后更新各节引用并重新 submit_section 提交受影响的节，再 finish_draft。",
             "parameters": {
                 "type": "object",
@@ -256,46 +266,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": "定量评估当前草稿质量并生成基线对比分数：claim_audit（比较性断言量化度）、"
             "citation_consistency（引用一致性）、structure_balance（结构均衡）、"
             "numeric_discipline（数据纪律）、language_judge（语言质量）。"
-            "finish_draft 通过后、export_docx 前调用，结果保存为 eval.json 并报告相对基线的 delta；"
+            "finish_draft 通过后调用，结果保存为 eval.json 并报告相对基线的 delta；"
             "返回 unquantified 非空时必须逐条改写为含量化支撑的表述。",
             "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_intent_eval",
-            "description": "跑意图理解回归评测：用内置中文口语用例集逐条检验意图路由、槽位抽取与澄清触发，"
-            "报告三项指标并与基线对比。用户要求「评测/检查你的理解能力」「跑一下意图评测」时调用。"
-            "每条用例是一次真实模型调用，快速抽查传 limit（如 10），完整回归不传或传全部条数。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "只跑前 N 条用例（快速抽查）；省略则跑全量",
-                    },
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "export_docx",
-            "description": "把当前论文导出为规范排版的 Word 文档、可编译的 .tex 源码，"
-            "并生成可直接交给 PPT Agent 的 ppt_outline.json 和 ppt_outline.md；不输出原稿文件。"
-            "finish_draft 通过后调用。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "include_guides": {
-                        "type": "boolean",
-                        "description": "是否附加写作指导批注（节标题写作要点、†预期值替换提醒）。"
-                        "默认 true；用户明确要求不加批注时传 false。",
-                    },
-                },
-            },
         },
     },
     {
@@ -362,6 +335,44 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "required": ["steps"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_draft",
+            "description": "读取当前论文全文（Markdown，含 [n] 引用标记）与文献编号列表，并把 references.json 落盘到输出目录。"
+            "finish_draft 通过后调用：把返回的全文与文献列表交给文档工具（如 Offibot 的 docx 工具）排版成 Word，"
+            "或直接展示给用户。各节尚未写完时返回当前进度。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_ppt_outline",
+            "description": "从已完成的论文生成结构化答辩/汇报 PPT 大纲（ppt_outline.json + ppt_outline.md），"
+            "落盘到输出目录，可交给文档工具（如 Offibot 的 pptx 工具）制作幻灯片。"
+            "每页含要点、证据与演讲备注；只用论文中已有的信息，不补造内容。finish_draft 通过后调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_session_state",
+            "description": "读取服务器持有的权威会话状态：任务清单与进度、草稿题目/大纲/确认状态、"
+            "目标字数、文献编号对照。对话历史被压缩或上下文与工具结果对不上时调用本工具对齐，以此为准。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reset_session",
+            "description": "清空当前会话状态（草稿、文献库、任务清单、调研资料卡等）重新开始。"
+            "用户明确要求放弃当前论文重开新任务时调用；调用前先向用户确认一次。",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
 ]

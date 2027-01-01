@@ -1,6 +1,6 @@
 ---
 name: paper-drafting
-description: 用户要写论文（从选题到导出）时启用：需求确认到交付文件的全流程
+description: 用户要写论文（从选题到交付）时启用：需求确认到交付文件的全流程
 ---
 
 # 论文起草 workflow

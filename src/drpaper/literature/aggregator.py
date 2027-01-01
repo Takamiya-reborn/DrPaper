@@ -12,7 +12,7 @@
 否则用归一化标题兜底。已知局限：arXiv 预印本与其正式版仅当标题归一化一致时
 才能去重，不一致时会各留一条，由文献库的 uid 去重兜底。
 
-search_multi 面向 nlu/rewrite.py 的改写层：一条课题拆出的多个变体查询逐计划
+search_multi 面向 literature/rewrite.py 的改写层：一条课题拆出的多个变体查询逐计划
 检索并共享去重池与配额账本，变体只在之前的计划不足时才消耗调用。
 """
 
@@ -68,7 +68,7 @@ class LiteratureAggregator:
         return self._rank(pool)
 
     def search_multi(self, plans: Sequence[Any], max_results: int) -> list[Paper]:
-        """多计划检索（配合 nlu/rewrite.py 的改写层）：逐计划检索并共享去重池。
+        """多计划检索（配合 literature/rewrite.py 的改写层）：逐计划检索并共享去重池。
 
         计划可以是带 query/source 属性的 QueryPlan 或纯字符串（视为 all）；
         指定源的计划只调用该源。去重池达到目标条数后不再消耗后续计划的

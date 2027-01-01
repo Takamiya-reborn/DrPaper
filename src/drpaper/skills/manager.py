@@ -63,6 +63,10 @@ class SkillManager:
         """生成注入系统提示词的紧凑索引：每条仅名称与触发时机。"""
         return "\n".join(f"- {s.name}: {s.description}" for s in self.skills)
 
+    def reset(self) -> None:
+        """清空已加载记录：新会话重新开始后 skill 正文允许重新加载。"""
+        self._loaded = set()
+
     def load(self, name: str, file: str | None = None) -> str:
         """加载 skill 正文；file 指定时加载其 references 下的参考文件。"""
         skill = next((s for s in self.skills if s.name == name), None)

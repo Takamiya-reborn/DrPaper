@@ -2,56 +2,68 @@
 
 # DrPaper
 
-**中文学术写作 Agent** —— 多源检索真实文献，生成结构规范、可查证的中文论文初稿
+**中文学术写作工具组** —— 多源检索真实文献、逐节起草带量化门禁，在任意 MCP 宿主中产出规范、可查证的中文论文
 
 [![Python](https://img.shields.io/badge/Python-3.13+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-依赖管理-DE5FE9?logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
-[![OpenAI](https://img.shields.io/badge/OpenAI-兼容接口-412991?logo=openai&logoColor=white)](https://pypi.org/project/openai/)
+[![MCP](https://img.shields.io/badge/MCP-stdio服务器-8A2BE2)](https://modelcontextprotocol.io/)
 [![arXiv](https://img.shields.io/badge/arXiv-文献检索-B31B1B?logo=arxiv&logoColor=white)](https://arxiv.org/)
-[![Word](https://img.shields.io/badge/Word-docx导出-2A5699?logo=microsoftword&logoColor=white)](https://pypi.org/project/python-docx/)
 [![License](https://img.shields.io/github/license/Takamiya-reborn/DrPaper)](./LICENSE)
 
 </div>
 
-基于 LLM tool-calling，多源检索真实文献（arXiv / OpenAlex / Semantic Scholar，按权威性分层调度）并生成结构规范、格式合规的中文论文初稿（Word 格式），供初学者模仿修改；同时提供论文诊断、润色、查新、实验设计与研究指导能力。
+DrPaper 是一组以 MCP（Model Context Protocol）接入的学术写作工具：宿主（CherryStudio、Claude Desktop 等）里的对话模型负责编排，`@drpaper/master` 提供学术能力，`@drpaper/offibot`（附属项目 [Offibot](https://github.com/Takamiya-reborn/Offibot)）负责 Word / Excel / PPT 文件操作。两者组合，即可在同一个对话里完成「检索 → 起草 → 评估 → 排版成交档」的完整流程。
 
-## 技术栈
+## 工具组架构
 
-- Python ≥ 3.13，依赖管理与打包使用 [uv](https://docs.astral.sh/uv/)
-- [openai](https://pypi.org/project/openai/) SDK：调用 OpenAI 兼容接口的 LLM，流式输出 + tool-calling 循环
-- [arxiv](https://pypi.org/project/arxiv/)：arXiv 文献检索（OpenAlex / Semantic Scholar 走 REST API，标准库实现）
-- [python-docx](https://pypi.org/project/python-docx/)：生成符合学术排版规范的 docx
-- [pylatex](https://pypi.org/project/pylatex/) + [latex2mathml](https://pypi.org/project/latex2mathml/) + [mathml2omml](https://pypi.org/project/mathml2omml/)：数学公式支持——LaTeX 公式转 Word 原生公式，并同步导出可编译的 .tex 源码
+```
+MCP 宿主（CherryStudio / Claude Desktop / ...）
+ │  宿主 LLM 编排
+ ├── @drpaper/master   本项目：文献检索 · 逐节起草 · 质量门禁与评估
+ └── @drpaper/offibot  附属项目：docx / xlsx / pptx 文件操作
+```
 
-## 功能
+宿主客户端配置示例（JSON 中路径写 `/` 或转义的 `\\`）：
+
+```json
+{
+  "mcpServers": {
+    "@drpaper/master": {
+      "command": "<drpaper.exe 的路径>"
+    }
+  }
+}
+```
+
+`@drpaper/offibot` 的接入配置见 [Offibot 仓库](https://github.com/Takamiya-reborn/Offibot)，接入后即可在同一对话中把论文全文排版成 docx、把 PPT 大纲做成幻灯片。
+
+之后陆续加入的 `@drpaper/*` 工具沿用同一注册约定，`@drpaper/master` 是工具组的主服务。
+
+## @drpaper/master 提供的能力
+
+**文献检索**
+
+- **多源真实检索**：每条参考文献均来自检索 API 返回的元数据（标题/作者/编号）。arXiv 与 OpenAlex 作为 Tier-1 源先行检索，Semantic Scholar 作为 Tier-2 源仅在结果不足时调用（省配额）；结果跨源去重、按权威度（引用数/载体/年份）排序后截断返回。中文课题自动改写为英文学术检索词的多个变体（`search_literature`）
+- **外接本地文献库**：用 `sources.yaml` 或 `--library` 挂入自己的文献（BibTeX / RIS / JSONL 文件或整个目录），用户文献优先级最高——最先检索、结果固定前置、与在线源撞车时保留用户版元数据、起草时优先引用（见[外接本地文献库](#外接本地文献库)）
+- **系统性调研**：`research_topic` 派出调研子代理多角度检索，返回带编号的资料卡供写作引用；咨询类检索（问方向、荐论文、查新）传 `register=false`，结果不入文献库
 
 **论文起草**
 
-- **多源真实检索**：每条参考文献均来自检索 API 返回的元数据（标题/作者/编号）。arXiv 与 OpenAlex 作为 Tier-1 源先行检索，Semantic Scholar 作为 Tier-2 源仅在结果不足时调用（省配额）；结果跨源去重、按权威度（引用数/载体/年份）排序后截断返回，控制 token 消耗。正文引用与文献库一一对应，导出前自动校验，杜绝编造文献
-- **外接本地文献库**：用 `--library` 挂入自己的文献（BibTeX / RIS / JSONL 文件或整个目录），用户文献优先级最高——最先检索、结果固定前置、与在线源撞车时保留用户版元数据、起草时优先引用（见[外接本地文献库](#外接本地文献库)）
-- **生成初稿**：按"摘要 → 关键词 → 引言 → 相关工作 → 方法 → 实验设计 → 结论与展望"的标准结构生成，按用户要求控制字数
-- **数学公式**：正文支持 LaTeX 语法的行内公式（`$...$`）与独立公式（`$$...$$`）；导出 docx 时自动转为 Word 原生公式对象（双击可编辑、随样式缩放），转换失败的公式降级为斜体原文并保留可读性，同时导出可编译的 .tex 源码（公式原样保留，用 XeLaTeX 编译可得排版完美的 PDF）
-- **规范排版 docx**：A4 页面、黑体标题、宋体正文（西文 Times New Roman）、小四字号、1.5 倍行距、首行缩进 2 字符、两端对齐、悬挂缩进参考文献；排版规范由样式档案（YAML）驱动，可自定义（见[自定义排版样式](#自定义排版样式)）
-- **预期数据估计**：写实验对比表前，Agent 先从文献库摘要中抽取真实实测数字（逐字校验，编造的数字无法通过），再做确定性统计估计——基线行是文献实测值（可溯源、标 [n] 引用），"本文方法"行是带†标记的预期区间：锚定最优基线、宽度取自文献间散布、下界刻意压低以对冲文献报告偏乐观的发表偏倚；可比实测值不足 3 条时拒绝估计、回退"【待补充】"占位。导出 Word 中†单元格黄色高亮并附批注，提醒替换为实测值（见[数据必须替换与勘误](#️-数据必须替换与勘误学术诚信底线)）
-- **基线校准评分**：对生成的论文做量化体检，杜绝"显著优于""好多了"这类无法定量的话——比较性断言（优于/显著提升/更好/远超…）必须带数字、†区间或 [n] 引用支撑，强度型断言未量化会被 finish_draft 直接拦截并逐条列出。全部节通过后调用 `evaluate_draft` 运行五个固定标准任务（断言量化度 / 引用一致性 / 结构均衡 / 数据纪律 / 语言质量），结果存为 `eval.json` 并报告相对基线的差值，让"这次比上次好多了"变成数字（见[质量评分与基线校准](#质量评分与基线校准)）
-- **写作指导批注**：在各节标题处附带 Word 批注，讲解该节的写作要点；不需要时对 Agent 说一声"不要批注"，导出即不带任何批注（†单元格的黄色高亮保留）
+- **生成初稿**：`begin_draft` 提交题目与分节预算 → 用户确认提纲（`confirm_outline` 门禁）→ `write_section` 逐节派出**写作子代理**（内部 LLM、独立上下文，按字数预算写作并自行校验）→ `review_draft` 派出审校子代理整体审校
+- **预期数据估计**：`estimate_metric` 先从文献库摘要中抽取真实实测数字（逐字校验，编造的数字无法通过），再做确定性统计估计——基线行是文献实测值（可溯源、标 [n] 引用），"本文方法"行是带†标记的预期区间；可比实测值不足 3 条时拒绝估计、回退"【待补充】"占位
+- **量化门禁**：`finish_draft` 拦截"显著优于""好多了"这类无法定量的话——比较性断言（优于/显著提升/更好/远超…）必须带数字、†区间或 [n] 引用支撑，强度型断言未量化会被直接拦截并逐条列出；同时校验各节齐全、字数预算与引用一致性
+- **按需加载 skills**：论文专精技能（起草、诊断、润色、实验设计、查新、文献综述、研究指导）平时只占一行索引，命中任务时由模型 `load_skill` 加载完整内容，显著降低 token 消耗
+- **Workflow 文档化**：起草流程的阶段划分、验收标准与注意事项全部是 Markdown，进入阶段时自动随工具结果注入（渐进披露）；调整流程只改文档不改代码
 
-**论文修改**
+**质量评估**
 
-- **论文诊断**：审查论文的结构、论证与表达，按严重程度分级定位问题，逐条给出修改建议
-- **润色 / 查新 / 实验设计 / 文献综述**：学术语言改写、基于 arXiv 的课题查新、实验方案设计、多角度检索生成主题式综述长文（docx），各有专精技能
+- **基线校准评分**：`evaluate_draft` 运行五个固定标准任务（断言量化度 / 引用一致性 / 结构均衡 / 数据纪律 / 语言质量），结果存为 `eval.json` 并报告相对基线的差值——"这次比上次好多了"从此有数字可查（见[质量评分与基线校准](#质量评分与基线校准)）
 
-**研究指导**
+**交付交接**（文档文件的实际写出由 `@drpaper/offibot` 完成）
 
-- **问方向**：问"某领域还有什么方向可做"，基于 arXiv 检索归纳 3~5 个可行方向，每个方向给出做什么、为什么现在可做（附真实文献证据）、最小可行课题与主要风险
-- **推荐论文 + 接续工作**：推荐近 2~3 年可接续的论文，每篇说明核心贡献、作者自述的局限，以及你可以接着做的具体接续点（改什么、在什么数据上验证）
-- **咨询不入库**：指导过程检索的文献只作参考，不进入论文引用文献库；决定动笔后再重新检索正式入库引用
-
-**通用能力**
-
-- **多轮修改与提问**：生成后可继续要求修改，或提问"摘要怎么写"之类的方法问题
-- **按需加载 skills**：论文专精技能（起草、诊断、润色、实验设计、查新、文献综述、研究指导）平时只在系统提示词中占一行索引，任务匹配时才由模型调用 `load_skill` 加载完整内容，显著降低 token 消耗
-- **Workflow 文档化**：起草流程的阶段划分、验收标准与注意事项全部是 Markdown（进入阶段时自动注入对应文档，渐进披露）；调整流程只改文档不改代码
+- `get_draft`：取全文 Markdown 与文献编号列表，并落盘 `references.json`——宿主拿去交给 Offibot 的 docx 工具排版成 Word
+- `make_ppt_outline`：生成结构化答辩/汇报 PPT 大纲（每页要点/证据/演讲备注），交给 Offibot 的 pptx 工具制作幻灯片
+- **会话状态**：`get_session_state` 提供权威状态查询（清单、提纲确认、文献编号对照），长会话上下文走样时以此对齐；`reset_session` 重开新论文
 
 ## 快速开始
 
@@ -61,30 +73,32 @@
 # 1. 安装依赖
 uv sync
 
-# 2. 配置 LLM API（OpenAI 兼容接口或 Anthropic 原生接口）
+# 2. 配置内部 LLM（子代理写作、检索词改写、指标抽取、语言判分用）
 uv run drpaper         # 首次启动会在运行目录自动生成 .env 模板并提示路径
-                       # 填写 CURRENT_MODEL 与 OPENAI_API_KEY（或 ANTHROPIC_API_KEY）后再启动
+                       # 填写 CURRENT_MODEL 与 OPENAI_API_KEY（或 ANTHROPIC_API_KEY）后再接入
 
-# 3. 启动交互式会话
-uv run drpaper
+# 3. 接入 MCP 客户端（源码运行）
+{
+  "mcpServers": {
+    "@drpaper/master": { "command": "uv", "args": ["run", "--directory", "<项目路径>", "drpaper"] }
+  }
+}
 
-# （可选）挂入自己的文献库，用户文献优先检索与引用
-uv run drpaper --library "D:\文献\RAG 课题" --library my-refs.bib
+# 4. 调试
+uv run drpaper tools    # 查看已注册工具
+uv run drpaper skills   # 查看可用技能与 workflow
+npx @modelcontextprotocol/inspector uv run drpaper
 ```
 
-示例输入：
+工作区默认在运行目录下（`.drpaper/` 暂存、`.output/` 产出）；MCP 宿主启动子进程的工作目录不可控时，用环境变量 `DRPAPER_WORKSPACE` 显式指定工作区根目录。打包版把 exe 放到固定目录后，工作区自动取 exe 同级。
 
-> 研究方向是大语言模型，课题是"检索增强生成缓解大模型幻觉"，正文 5000 字左右。
+示例输入（对宿主对话模型说）：
 
-研究指导示例：
+> 研究方向是大语言模型，课题是"检索增强生成缓解大模型幻觉"，正文 5000 字左右，成稿后用 Offibot 排成 Word，再给我一份答辩 PPT。
 
-> 大语言模型在教育领域还有什么方向可做？推荐几篇能接着做的论文。
+## ⚠️ 数据必须替换与引用核实（学术诚信底线）
 
-生成结果在 `.output/<论文题目>/` 目录：`<论文题目>.docx`（交付文档）、`<论文题目>.tex`（可编译的 LaTeX 源码）、`ppt_outline.json`（交给 PPT Agent 的结构化大纲）、`ppt_outline.md`（可人工查看和修改的 PPT 大纲与概括）、`references.json`（文献库）、`eval.json`（质量评分卡，起草流程自动生成）。最终导出不再保存正文原稿 `draft.md`。
-
-## ⚠️ 数据必须替换与勘误（学术诚信底线）
-
-**表格中黄色高亮的†数值是写作参照，不是实验结果，论文里不允许留下任何一个。**
+**表格中带†的数值是写作参照，不是实验结果，论文里不允许留下任何一个。**
 
 - †区间是基于文献统计的**预期参考值**，不是你的实验数据。直接把它当作实验结果留在论文中，属于编造数据，是学术造假。完成实验后必须逐个替换为自己的实测值，并同步改写对应分析段——"预期 / 有望"的口径要改成实际结论
 - 预期区间的唯一用途是帮助你在动手实验前判断结果量级是否合理：如果实测远低于区间，先怀疑实验设置有误；如果确实达不到，如实报告并分析原因，这同样是正常且诚实的结果
@@ -96,8 +110,6 @@ uv run drpaper --library "D:\文献\RAG 课题" --library my-refs.bib
 
 论文中的比较性表述很难自证"好多少"，本功能用一组**固定标准任务集**把论文质量变成分数：任务 ID 固定不变，评分卡带版本号，任何两次生成的结果都可以横向对比。
 
-**五个标准任务**
-
 | 任务                   | 评什么                                        | 方式                                |
 | ---------------------- | --------------------------------------------- | ----------------------------------- |
 | `claim_audit`          | 比较性断言是否有数字 / †区间 / [n] 引用支撑   | 确定性正则（可选 LLM 复核过滤误报） |
@@ -106,45 +118,18 @@ uv run drpaper --library "D:\文献\RAG 课题" --library my-refs.bib
 | `numeric_discipline`   | 表格†单元格是否原样来自 estimate_metric       | 确定性，复用†单元格台账             |
 | `language_judge`       | 实质密度 / 逻辑连贯 / 学术语气，各 1~5 锚定分 | LLM 判分，失败自动跳过              |
 
-**两道防线**：强度型断言（"显著提升""最优""首次"）未量化会在 `finish_draft` 时**直接拦截**并逐条列出原句；普通比较（"优于""更好"）只警告。全部通过后模型会调用 `evaluate_draft` 生成 `eval.json`：
-
-```json
-{
-  "eval_version": 1,
-  "total": 94.0,
-  "baseline_total": 93.0,
-  "delta": 1.0,
-  "tasks": [
-    {
-      "task": "claim_audit",
-      "score": 100.0,
-      "baseline": 90.0,
-      "delta": 10.0,
-      "detail": { "...": "..." }
-    }
-  ]
-}
-```
-
-**基线回填**：`baseline.yaml` 存放参考跑的分数快照。首次使用建议：先完整生成一篇论文，把 `eval.json` 里各任务的 score 回填到用户 `baseline.yaml`，之后的每次 delta 就是相对你自己基线的量化变化——"这次比上次好多了"从此有数字可查。
+`evaluate_draft` 的结果落盘为 `eval.json`（含 `total`、`baseline_total`、`delta` 与逐任务明细）。**基线回填**：首次使用先完整生成一篇论文，把 `eval.json` 里各任务的 score 回填到 `baseline.yaml`（内置默认 + `~/.drpaper/baseline.yaml` 或 exe 同级覆盖），之后的每次 delta 就是相对你自己基线的量化变化。
 
 ## 进阶使用
 
-以下内容按需阅读：分发exe、更换排版规范或添加技能都不需要改动源码。
+以下内容按需阅读：分发 exe、更换检索源或添加技能都不需要改动源码。
 
 ### 外接本地文献库
 
 把已有文献（Zotero/Mendeley/EndNote 导出、自己整理的条目）挂进检索链路：用户文献优先级最高，起草时应优先引用自己的文献。
 
-两种挂载方式，可同时用（CLI 路径追加在配置路径之后）：
-
-```bash
-# 方式一：启动参数，文件或目录均可，可重复传入
-uv run drpaper --library "D:\文献\RAG 课题" --library my-refs.bib
-```
-
 ```yaml
-# 方式二：sources.yaml 的 local_library 段（内置 + 用户两级覆盖，同检索源配置模式）
+# sources.yaml 的 local_library 段（内置 + 用户两级覆盖，同检索源配置模式）
 sources:
   local_library:
     enabled: true
@@ -183,50 +168,13 @@ sources:
 1. **最先检索**：本地库排 tier 0，先于所有在线源；本地结果不够时自动落到在线源补足
 2. **不被淘汰**：本地结果固定前置，不参与权威分降级、不被 `max_total` 截断挤掉
 3. **撞车保留用户版**：与在线源同 DOI / 同标题时，保留用户版元数据（用户可能修正过标题、补过摘要），并从在线版补齐缺失字段
-4. **优先引用**：检索结果中 `user_library` 为 true 的条目即用户文献，系统提示词要求起草时优先引用
+4. **优先引用**：检索结果中 `user_library` 为 true 的条目即用户文献，系统要求起草时优先引用
 
 注意：挂载的文献同样只在检索命中并登记后才进入论文文献库（咨询调研的 `register=false` 检索不入库）；解析失败或路径不存在的文件会在启动时以警告列出，不中断会话。
 
 ### 发行版用户指南
 
-如果你拿到的是打包好的 Windows 发行版，不需要安装 Python 或 uv。请阅读单独的[发行版用户手册](USER_GUIDE.md)，其中包含放置程序、`.env` 配置、启动、输出文件、本地文献库、自定义资源和常见问题。
-
-### 自定义排版样式
-
-排版规范（字体、字号、页边距、行距等）由样式档案（YAML）驱动，内置 + 用户两级目录，同名档案用户目录覆盖内置版：
-
-| 运行方式 | 用户样式目录           |
-| -------- | ---------------------- |
-| 打包 exe | exe 同级的 `profiles/` |
-| 源码运行 | `~/.drpaper/profiles/` |
-
-放入名为 `default.yaml` 的档案即作为默认排版规范；也可以放多个档案（如 `hnu-thesis.yaml`、`ieee.yaml`）按名称选用。
-
-档案格式（与内置 `profiles/thesis-generic.yaml` 一致，建议复制一份改值）：
-
-```yaml
-name: 某大学学位论文 # 档案显示名，缺省取文件名
-
-fonts:
-  cn_body: 宋体 # 中文正文字体
-  cn_heading: 黑体 # 中文标题字体
-  en: Times New Roman # 西文字体
-
-sizes: # 字号：pt 为程序唯一真值，zh 仅作阅读对照
-  title: { zh: 三号, pt: 16 }
-  heading1: { zh: 四号, pt: 14 }
-  body: { zh: 小四, pt: 12 }
-  reference: { zh: 五号, pt: 10.5 }
-
-page:
-  margin_cm: 2.54 # 页边距
-
-paragraph:
-  line_spacing: 1.5 # 行距倍数
-  first_line_indent_chars: 2 # 首行缩进（按正文字号计的字符数）
-```
-
-档案在启动时加载并校验，文件缺失或字段不合法会直接提示，不会等到导出才报错。
+如果你拿到的是打包好的 Windows 发行版，不需要安装 Python 或 uv。请阅读单独的[发行版用户手册](USER_GUIDE.md)，其中包含放置程序、`.env` 配置、接入 MCP 客户端、工作区与产出文件、自定义资源和常见问题。
 
 ### 自定义 skills
 
@@ -255,16 +203,16 @@ description: 一句话说明何时触发（agent 据此决定是否加载）
 具体的方法论与操作步骤正文……
 ```
 
-启动后 agent 的系统提示词索引会自动出现该技能，命中时模型通过 `load_skill` 加载完整内容。
+启动后工具索引会自动出现该技能，命中时经 `load_skill` 加载完整内容。
 
 ### 自定义 workflow
 
-起草流程（选题→初稿→导出）不住在代码里：阶段划分、每阶段的验收标准、可用工具与注意事项全部是 Markdown 文档，agent 进入新阶段时该阶段文档自动随工具结果注入（渐进披露，不整篇常驻）。调整流程只改文档，不改源码、无需重新打包（与内置 workflow 合并加载，同名时用户版覆盖内置版）：
+起草流程（选题→初稿→交付）不住在代码里：阶段划分、每阶段的验收标准、可用工具与注意事项全部是 Markdown 文档，agent 进入新阶段时该阶段文档自动随工具结果注入（渐进披露，不整篇常驻）。调整流程只改文档，不改源码、无需重新打包（与内置 workflow 合并加载，同名时用户版覆盖内置版）：
 
-| 运行方式 | 用户 workflow 目录         |
-| -------- | -------------------------- |
-| 打包 exe | exe 同级的 `workflows/`    |
-| 源码运行 | `~/.drpaper/workflows/`    |
+| 运行方式 | 用户 workflow 目录      |
+| -------- | ----------------------- |
+| 打包 exe | exe 同级的 `workflows/` |
+| 源码运行 | `~/.drpaper/workflows/` |
 
 ```
 <用户 workflow 目录>/
@@ -281,19 +229,23 @@ description: 一句话说明何时触发（agent 据此决定是否加载）
 ```markdown
 ---
 stage: 阶段名
-entry_tools: tool_a, tool_b   # 进入该阶段的入口工具（模型调用即视为进入），可省略
+entry_tools: tool_a, tool_b # 进入该阶段的入口工具（模型调用即视为进入），可省略
 ---
 
 ## 阶段目标
-## 验收标准   # 未全部满足不得进入下一阶段
+
+## 验收标准 # 未全部满足不得进入下一阶段
+
 ## 可用工具
+
 ## 注意事项
+
 ## 进入下一阶段
 ```
 
 例如把提纲阶段的验收标准改严（追加一行"提纲须经用户逐节点评后才可动笔"），下次会话即生效——agent 会在提纲确认节点等到满足新标准为止。
 
-自定义排版样式、检索源配置、评估配置与 skills 同款模式：打包运行放 **exe 同级目录**（`profiles/`、`sources.yaml`、`eval.yaml`、`baseline.yaml`），源码运行为 `~/.drpaper/` 下对应路径，均无需重新打包。
+自定义检索源、评估参数与 skills 同款模式：打包运行放 **exe 同级目录**（`sources.yaml`、`eval.yaml`、`baseline.yaml`、`skills/`、`workflows/`），源码运行为 `~/.drpaper/` 下对应路径，均无需重新打包。
 
 ## 开发者指南
 
@@ -303,29 +255,31 @@ entry_tools: tool_a, tool_b   # 进入该阶段的入口工具（模型调用即
 
 ```
 src/drpaper/
-  __init__.py            # main() 入口
+  __init__.py            # main() 入口（mcp / tools / skills 子命令）
   __main__.py            # python -m drpaper
-  runtime.py             # 用户资源目录定位（内置 + 用户两级资源的公共基建）
+  runtime.py             # 用户资源与工作区目录定位（内置 + 用户两级资源的公共基建）
+  mcp_server.py          # 【服务器层】MCP 入口：TOOL_SCHEMAS → MCP 工具，stdio 传输
   app/                   # 【应用层】入口与配置
-    cli.py               #   REPL 交互循环
-    config.py            #   .env 配置加载
+    cli.py               #   命令行入口（默认启动 MCP 服务器）
+    config.py            #   .env 配置加载（内部 LLM 用）
   agent/                 # 【Agent 层】编排核心
-    core.py              #   会话状态 + tool-calling 主循环
-    prompts.py           #   系统提示词
-    tools.py             #   LLM 工具注册（检索/估计/导出）
-  llm/                   # 【模型层】LLM 客户端封装
+    service.py           #   会话装配工厂：资源构建 + 会话快照恢复
+    tools.py             #   ToolBox：工具实现（检索/起草/评估/交接）
+    schemas.py           #   工具契约：参数 schema 与结果提示文案
+    prompts.py           #   server instructions 与断点恢复提示
+    session.py           #   会话快照落盘（断点续跑）
+    todo.py              #   任务清单模型
+    compaction.py        #   上下文压缩（子代理共用）
+  llm/                   # 【模型层】内部 LLM 客户端封装（子代理/改写/抽取/判分）
     client.py            #   流式对话 + 工具执行循环
   literature/            # 【文献层】可替换的检索数据源与聚合策略
     base.py              #   Paper 模型 + SearchProvider 协议（扩展点）+ 字段清洗原语
-    sources/             #   各检索源实现
-      arxiv.py           #     arXiv 实现
-      openalex.py        #     OpenAlex 实现
-      semantic_scholar.py#     Semantic Scholar 实现
-      local.py           #     本地文献库实现（用户外接，tier 0，关键词打分检索）
-      formats.py         #     BibTeX / RIS / JSONL → Paper 解析
-      http.py            #     检索源共用 HTTP 客户端（限流退避重试）
+    sources/             #   各检索源实现（arxiv / openalex / semantic_scholar / local）
+    formats.py           #     BibTeX / RIS / JSONL → Paper 解析
+    http.py              #     检索源共用 HTTP 客户端（限流退避重试）
     authority.py         #   权威度评分（引用数/载体/年份）
     aggregator.py        #   聚合器：分层检索 + 会话预算 + 跨源去重 + 排序
+    rewrite.py           #   检索词改写（中文课题 → 英文变体查询计划）
     sources.yaml         #   内置检索源配置
     sources_config.py    #   sources.yaml 两级加载（内置 + 用户覆盖）
     present.py           #   检索结果紧凑呈现（裁剪进对话历史）
@@ -334,25 +288,21 @@ src/drpaper/
     markdown_parser.py   #   Markdown 子集解析
     wordcount.py         #   中文字数统计
     metrics.py           #   指标库：摘要实测数字抽取 + 预期区间估计 + †单元格校验
-  eval/                  # 【评测层】固定标准任务集，对草稿做量化评分（与 agent 循环解耦）
-    claims.py            #   主张量化审计：比较性断言扫描 + 量化支撑判定（claim_audit 核心）
+  eval/                  # 【评测层】固定标准任务集，对草稿做量化评分
+    claims.py            #   主张量化审计：比较性断言扫描 + 量化支撑判定
     tasks.py             #   五个固定任务 + 编排入口 run_evaluation
     judge.py             #   LLM 锚定评分（实质密度/逻辑连贯/学术语气）
     scorecard.py         #   评分卡：加权总分 + 基线差值 + eval.json 落盘
-    config.py            #   eval.yaml / baseline.yaml 两级加载（内置 + 用户覆盖）
+    config.py            #   eval.yaml / baseline.yaml 两级加载
   skills/                # 【技能层】论文专精 skills，按需加载
     manager.py           #   SkillManager：索引 + 渐进式加载
     builtin/             #   内置技能包（SKILL.md + references/）
-  workflows/             # 【流程层】工作流文档：阶段划分与验收标准全在 Markdown，改流程不改代码
+  workflows/             # 【流程层】工作流文档：阶段划分与验收标准全在 Markdown
     manager.py           #   WorkflowManager：阶段链索引 + 进入阶段时注入阶段文档
     builtin/             #   内置 workflow（WORKFLOW.md 总则 + stages/ 阶段文档）
-  export/                # 【导出层】交付格式渲染
-    style_profile.py     #   样式档案：内置+用户两级目录的排版规范加载
-    profiles/            #   内置排版样式档案（YAML）
-    guides.py            #   写作指导批注（按节标题关键词匹配）
-    math.py              #   公式转换：LaTeX → MathML → OMML（Word 原生公式）
-    docx_writer.py       #   docx 导出（字体/缩进/公式/批注）
-    tex_writer.py        #   .tex 源码导出（pylatex，公式原样保留）
+  export/                # 【交接层】交付交接物（文档文件的实际写出归宿主侧 Offibot）
+    naming.py            #   文件名清洗
+    ppt_outline_writer.py#   PPT 大纲交接物（ppt_outline.json/md）
 ```
 
 ### 扩展文献源
@@ -370,6 +320,9 @@ src/drpaper/
 `per_session_calls`（每会话对该源的最大调用次数，即预算分配）。
 `SEMANTIC_SCHOLAR_API_KEY` / `OPENALEX_MAILTO` 建议放 `.env`，优先于 YAML。
 
-### 评估参数调整
+### 测试与打包
 
-评分权重与阈值在 `eval.yaml`（内置 + 用户覆盖，同 sources.yaml 模式）：各任务权重 `weights`、断言扣分 `claim_penalty_intensified` / `claim_penalty_plain`、单节占比上限 `max_section_share`、LLM 复核开关 `claim_llm_verify` 与判分开关 `judge_enabled`。基线快照存放在 `baseline.yaml`（内置默认 + `~/.drpaper/baseline.yaml` 或 exe 同级覆盖）。
+```bash
+uv run pytest          # 全量测试（69 例，离线驱动，不调真实模型）
+.\build.ps1            # PyInstaller 单文件打包 → dist/drpaper.exe
+```

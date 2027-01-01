@@ -1,0 +1,215 @@
+"""ToolBox 核心工具行为测试：检索登记、提纲确认门禁、字数门禁、finish 校验与状态工具。"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tests.fake_llm import make_toolbox, paper
+
+
+def parse(result: str) -> dict:
+    """解析工具返回的 JSON（阶段文档附在 JSON 之后，截断解析）。"""
+    return json.loads(result.split("\n\n---\n\n", 1)[0])
+
+
+def setup_draft(tb, sections=(("1 引言", 300), ("2 方法", 300))):
+    """提交大纲并确认，返回提纲节名列表。"""
+    result = parse(tb._begin_draft({
+        "title": "检索增强生成缓解大模型幻觉研究",
+        "sections": [{"name": n, "budget": b} for n, b in sections],
+    }))
+    assert result["status"] == "pending_confirmation"
+    assert parse(tb._confirm_outline({"user_approved": True}))["status"] == "ok"
+
+
+# ---- 检索与登记 ----
+
+
+def test_search_registers_papers_with_index(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper(), paper(uid="arxiv:2", title="Another")])
+    result = parse(tb._search_literature({"query": "retrieval augmented generation"}))
+    assert [r["index"] for r in result["results"]] == [1, 2]
+    assert len(tb.draft.references) == 2
+
+
+def test_search_without_register_keeps_library_empty(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    result = parse(tb._search_literature({"query": "llm hallucination", "register": False}))
+    assert result["results"] and "index" not in result["results"][0]
+    assert tb.draft.references == []
+
+
+def test_search_empty_query_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    assert "error" in parse(tb._search_literature({"query": ""}))
+
+
+# ---- 提纲确认门禁 ----
+
+
+def test_confirm_requires_explicit_user_approval(tmp_path):
+    tb = make_toolbox(tmp_path)
+    tb._begin_draft({"title": "T", "sections": [{"name": "1 引言", "budget": 300}]})
+    # user_approved 未置 true：拒绝自行确认
+    assert "error" in parse(tb._confirm_outline({}))
+    assert "error" in parse(tb._confirm_outline({"user_approved": False}))
+    assert parse(tb._confirm_outline({"user_approved": True}))["status"] == "ok"
+
+
+def test_submit_before_confirmation_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    tb._begin_draft({"title": "T", "sections": [{"name": "1 引言", "budget": 300}]})
+    result = parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))
+    assert "error" in result
+
+
+def test_begin_draft_resets_confirmation(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    assert parse(tb._get_session_state({}))["outline_confirmed"] is True
+    # 重新提交提纲 → 确认状态复位
+    tb._begin_draft({"title": "T2", "sections": [{"name": "1 引言", "budget": 0}]})
+    assert parse(tb._get_session_state({}))["outline_confirmed"] is False
+
+
+# ---- 字数门禁 ----
+
+
+def test_submit_section_budget_bounds(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 300),))
+    # 低于预算 85%（255 字）→ too_short
+    assert parse(tb._submit_section({"name": "1 引言", "content": "字" * 200}))["status"] == "too_short"
+    # 超出预算 130%（390 字）→ too_long
+    assert parse(tb._submit_section({"name": "1 引言", "content": "字" * 400}))["status"] == "too_long"
+    # 区间内 → ok
+    ok = parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))
+    assert ok["status"] == "ok" and ok["chars"] == 300
+
+
+def test_submit_reports_citation_out_of_range(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    content = "。" + "字" * 100 + "[5]" + "字" * 100 + "。"
+    result = parse(tb._submit_section({"name": "1 引言", "content": content}))
+    assert result["status"] == "ok" and result["warning"]  # [5] 超出空文献库
+
+
+def test_set_target_chars_bounds(tmp_path):
+    tb = make_toolbox(tmp_path)
+    assert "error" in parse(tb._set_target_chars({"target_chars": 100}))
+    assert parse(tb._set_target_chars({"target_chars": 8000}))["status"] == "ok"
+    assert tb.target_chars == 8000
+
+
+# ---- finish_draft 门禁 ----
+
+
+def test_finish_reports_missing_sections(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb)
+    result = parse(tb._finish_draft({}))
+    assert result["status"] == "incomplete" and result["missing"] == ["1 引言", "2 方法"]
+
+
+def test_finish_blocks_unquantified_intensifier(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb._set_target_chars({"target_chars": 500})  # 绕过总字数门禁，聚焦断言门禁
+    tb.draft.references.append(paper())
+    tb._submit_section({"name": "1 引言", "content": "本文方法的准确率显著提升，性能大幅改善。" + "相关研究综述见文献[1]。" + "字" * 450})
+    result = parse(tb._finish_draft({}))
+    assert result["status"] == "unquantified_claims"
+    assert result["errors"][0]["backed_by"] == "none"
+
+
+def test_finish_blocks_citation_error(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb._set_target_chars({"target_chars": 500})
+    # 未检索任何文献，正文引用 [1] → citation_error
+    tb._submit_section({"name": "1 引言", "content": "现有方法存在不足[1]。" + "字" * 450})
+    assert parse(tb._finish_draft({}))["status"] == "citation_error"
+
+
+def test_finish_passes_with_quantified_content(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb._set_target_chars({"target_chars": 500})
+    tb.draft.references.append(paper())
+    content = "相比基线方法，本文方法的准确率提升了 3.2%[1]。" + "该方法在多个公开数据集上进行了系统验证。" * 30
+    tb._submit_section({"name": "1 引言", "content": content})
+    result = parse(tb._finish_draft({}))
+    assert result["status"] == "ok" and result["total_chars"] > 0
+
+
+# ---- 交付与状态工具 ----
+
+
+def test_get_draft_returns_markdown_and_references(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper())
+    tb._submit_section({"name": "1 引言", "content": "引言正文，引用文献[1]。"})
+    result = parse(tb._get_draft({}))
+    assert result["status"] == "ok"
+    assert "引言正文" in result["markdown"]
+    assert result["references"][0]["index"] == 1
+    assert (tmp_path / "references.json").exists()
+
+
+def test_get_draft_empty_library_writes_empty_file(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb._submit_section({"name": "1 引言", "content": "无引用正文。"})
+    result = parse(tb._get_draft({}))
+    assert result["references"] == []
+
+
+def test_reset_session_clears_state(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    setup_draft(tb, (("1 引言", 0),))
+    tb._submit_section({"name": "1 引言", "content": "正文。"})
+    tb._issued_cells.append("80~90†")
+    assert parse(tb._reset_session({}))["status"] == "ok"
+    assert tb.draft.title == "" and tb.draft.references == []
+    assert tb.todo.steps == [] and tb._issued_cells == []
+    assert tb._outline_confirmed is False and tb.target_chars == 5000
+
+
+def test_get_session_state_reports_authoritative_state(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    setup_draft(tb, (("1 引言", 0),))
+    result = parse(tb._get_session_state({}))
+    assert "1 引言" in result["state"] and result["outline_confirmed"] is True
+
+
+# ---- 指标估计（证据不足路径）----
+
+
+def test_estimate_metric_no_match_without_data(tmp_path):
+    tb = make_toolbox(tmp_path)
+    result = parse(tb._estimate_metric({"dataset": "SST-2", "metric": "Accuracy"}))
+    assert result["status"] == "no_match" and "hint" in result
+
+
+def test_estimate_metric_empty_dataset_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    assert "error" in parse(tb._estimate_metric({"dataset": "", "metric": "F1"}))
+
+
+# ---- remove_papers ----
+
+
+def test_remove_papers_invalid_indices_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    assert "error" in parse(tb._remove_papers({"indices": ["a"]}))
+
+
+def test_remove_papers_valid_indices(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper(), paper(uid="arxiv:2", title="B")])
+    tb._search_literature({"query": "rag"})
+    result = parse(tb._remove_papers({"indices": [1]}))
+    assert len(tb.draft.references) == 1

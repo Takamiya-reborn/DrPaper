@@ -1,13 +1,18 @@
-"""测试共用：假流式客户端与假 Agent 装配（离线驱动真实 chat 循环）。"""
+"""测试共用：假 LLM 与假 ToolBox 装配（离线驱动真实工具层）。"""
 
 from __future__ import annotations
 
 import json
 from types import SimpleNamespace
 
-from drpaper.agent.core import PaperAgent
-from drpaper.export.style_profile import load_profile
-from drpaper.llm.client import LLMClient
+from drpaper.agent.tools import ToolBox
+from drpaper.literature.base import Paper, SearchProvider
+from drpaper.paper.draft import Draft
+from drpaper.skills.manager import SkillManager
+from drpaper.workflows import WorkflowManager
+
+
+# ---- 假流式客户端（驱动真实 LLMClient.chat 循环时用）----
 
 
 def tool_call(name: str, arguments: dict, index: int = 0) -> SimpleNamespace:
@@ -37,8 +42,7 @@ def usage(prompt_tokens: int, completion_tokens: int = 10) -> SimpleNamespace:
 class FakeCompletions:
     """每次 create 消耗脚本中的一轮；只剩一轮时重复返回（测轮次上限用）。
 
-    requests 记录每次请求收到的消息历史（主循环与子代理按调用顺序混排），
-    供测试核对子代理的独立上下文与系统提示词。
+    requests 记录每次请求收到的消息历史，供测试核对提示词内容。
     """
 
     def __init__(self, rounds: list[list[SimpleNamespace]]) -> None:
@@ -57,24 +61,66 @@ class FakeStreamClient:
         self.chat = SimpleNamespace(completions=FakeCompletions(rounds))
 
 
-def agent_with(rounds: list[list[SimpleNamespace]], tmp_path) -> PaperAgent:
-    agent = PaperAgent(
-        llm=LLMClient(api_key="test", base_url="", model="test-model"),
-        output_dir=str(tmp_path),
-        style=load_profile(),
-    )
-    agent.llm._client = FakeStreamClient(rounds)
-    return agent
+# ---- 假 LLM 与假检索源（装配 ToolBox 用）----
 
 
-def tool_results(messages: list[dict]) -> list[dict]:
-    """解析主循环 tool 消息里的 JSON 结果。
+class FakeLLM:
+    """ToolBox.llm 的最小替身：实现工具层实际调用的 complete 与 chat。
 
-    进入新 workflow 阶段时流程文档附在 JSON 之后（\n\n---\n\n 分隔），截断后解析。
+    reply 是 complete（检索词改写、语言判分等单次补全）的固定回复；
+    chat_reply 是 chat（指标抽取等无工具补全）的固定回复，默认 JSON 空数组。
     """
-    results = []
-    for m in messages:
-        if m.get("role") != "tool" or not m["content"].lstrip().startswith("{"):
-            continue
-        results.append(json.loads(m["content"].split("\n\n---\n\n", 1)[0]))
-    return results
+
+    def __init__(self, reply: str = "", chat_reply: str = "[]") -> None:
+        self.reply = reply
+        self.chat_reply = chat_reply
+        self.prompts: list[list[dict]] = []
+
+    def complete(self, messages, **kwargs) -> str:
+        self.prompts.append(messages)
+        return self.reply
+
+    def chat(self, messages, tools, handlers, **kwargs) -> str:
+        self.prompts.append(messages)
+        return self.chat_reply
+
+
+class FakeProvider:
+    """SearchProvider 协议替身：返回预置文献列表。"""
+
+    name = "fake"
+
+    def __init__(self, papers: list[Paper] | None = None) -> None:
+        self.papers = papers or []
+        self.queries: list[str] = []
+
+    def search(self, query: str, max_results: int) -> list[Paper]:
+        self.queries.append(query)
+        return self.papers[:max_results]
+
+
+def paper(uid: str = "arxiv:2401.00001", title: str = "Test Paper", **kwargs) -> Paper:
+    """构造一条测试文献；可按需覆盖 year/abstract 等字段。"""
+    defaults = dict(
+        uid=uid,
+        title=title,
+        authors=["A. Author"],
+        year=2024,
+        abstract="This paper studies retrieval augmented generation.",
+        url="https://example.org/abs/2401.00001",
+    )
+    defaults.update(kwargs)
+    return Paper(**defaults)
+
+
+def make_toolbox(tmp_path, papers: list[Paper] | None = None) -> ToolBox:
+    """装配一个离线 ToolBox：假检索源 + 假 LLM，不持久化、不触发真实模型。"""
+    return ToolBox(
+        provider=FakeProvider(papers),
+        llm=FakeLLM(),
+        draft=Draft(),
+        output_dir=str(tmp_path),
+        skills=SkillManager(),
+        workflows=WorkflowManager(),
+        store=None,
+    )

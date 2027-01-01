@@ -1,13 +1,13 @@
-"""Agent 工具：把文献检索、分节起草与 docx/LaTeX 导出包装成 LLM 可调用的工具。
+"""MCP 工具集：把文献检索、分节起草与质量评估包装成宿主模型可调用的工具。
 
 ToolBox 只做参数解析与结果装配，具体能力分层委托：
 文献呈现 literature.present、字数与大纲校验 paper.draft、
-历史折叠 agent.history、文件命名 export.naming、skill 去重 skills.manager、
-公式转换 export.math、LaTeX 渲染 export.tex_writer；
-流程阶段文档按需注入 workflows.manager；任务清单 agent.todo 随会话快照
-（agent.session）持久化，每次工具调用后落盘，支撑断点续跑；
-系统性调研、逐节写作与审校分别委托 subagent/ 下的三个子代理，
-主对话只回收结构化摘要，不持有子代理的中间过程。
+PPT 大纲 export.ppt_outline_writer、skill 去重 skills.manager、
+任务清单 agent.todo 随会话快照（agent.session）持久化，每次工具调用后落盘，
+支撑断点续跑；系统性调研、逐节写作与审校分别委托 subagent/ 下的三个子代理
+（内部 LLM，与宿主模型无关），ToolBox 只回收结构化摘要。
+workflow 阶段文档按需注入 workflows.manager；文档文件（docx/pptx）的写出
+归宿主侧的 Offibot 等文件工具，本层只交付 Markdown 全文与结构化数据。
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from drpaper.agent.history import fold_old_section_drafts
-from drpaper.agent.prompts import build_system_prompt
 from drpaper.agent.schemas import (
     HINT_CITATION,
     HINT_EXPECTED_VALUE,
@@ -32,28 +30,23 @@ from drpaper.agent.schemas import (
 )
 from drpaper.agent.session import SessionStore
 from drpaper.agent.todo import TodoList
-from drpaper.subagent import ResearchAgent, ReviewerAgent, WriterAgent
 from drpaper.eval import run_evaluation
 from drpaper.eval.claims import scan_claims
 from drpaper.eval.config import EvalConfig, load_baseline, load_eval_config
-from drpaper.eval.intent_eval import check_targets, load_cases, render_report, run_intent_eval
 from drpaper.eval.tasks import HARD_KINDS
-from drpaper.export.docx_writer import export_docx
 from drpaper.export.naming import sanitize_filename
 from drpaper.export.ppt_outline_writer import export_ppt_outline
-from drpaper.export.style_profile import StyleProfile
-from drpaper.export.tex_writer import export_tex
 from drpaper.literature.base import SearchProvider
 from drpaper.literature.present import paper_card
 from drpaper.llm.client import ChatCallbacks, LLMClient
 from drpaper.llm.types import ContextCompactor
-from drpaper.nlu.rewrite import rewrite_queries
-from drpaper.nlu.state import ConversationState, render_state
+from drpaper.literature.rewrite import rewrite_queries
 from drpaper.paper.draft import Draft, Section, parse_outline
 from drpaper.paper.markdown_parser import TableNode, extract_citations, parse
 from drpaper.paper.metrics import MetricStore, estimate_graded, expected_cell_errors
 from drpaper.paper.wordcount import count_chars
 from drpaper.skills.manager import SkillManager
+from drpaper.subagent import ResearchAgent, ReviewerAgent, WriterAgent
 from drpaper.workflows import WorkflowManager
 
 
@@ -68,44 +61,35 @@ def _error(message: str, **fields: Any) -> str:
 
 @dataclass
 class ToolBox:
-    """持有会话状态（草稿、检索源、输出目录、消息历史）的工具集合。"""
+    """持有会话状态（草稿、检索源、输出目录）的工具集合。"""
 
     provider: SearchProvider
     llm: LLMClient
     draft: Draft
     output_dir: str
-    style: StyleProfile
     skills: SkillManager
-    skill_index: str  # 系统提示词的 skill 索引，改目标字数后需重建提示词
     workflows: WorkflowManager  # 流程文档管理：进入新阶段时随工具结果注入阶段文档
-    workflow_index: str  # 系统提示词的 workflow 索引，改目标字数后需重建提示词
     store: SessionStore | None = None  # 会话状态落盘：每次工具调用后写快照；None 不持久化
-    messages: list[dict[str, Any]] = field(default_factory=list)
     todo: TodoList = field(default_factory=TodoList)  # 任务清单：随会话持久化，断点续跑依据
-    resume_block: str = ""  # 断点恢复提示块，重建系统提示词（改字数）时需原样保留
+    resume_notice: str = ""  # 断点恢复提示块，随首个工具结果一次性注入后清空
     target_chars: int = 5000
     metrics: MetricStore = field(default_factory=MetricStore)
     eval_config: EvalConfig = field(default_factory=load_eval_config)
     baseline: dict[str, float] = field(default_factory=load_baseline)
-    # 当前 chat 的界面回调，PaperAgent.chat 每轮注入；子代理透传工具事件
+    # 子代理的事件回调（MCP 模式无终端 UI，通常为 None），token 用量单独统计
     callbacks: ChatCallbacks | None = None
-    # 上下文压缩器：主循环与子代理共用（PaperAgent 注入）
+    # 上下文压缩器：子代理共用（service 注入）
     compactor: ContextCompactor | None = None
     research_notes: list[dict[str, Any]] = field(default_factory=list)  # 调研资料卡（编号+标题+要点）
-    section_digests: dict[str, str] = field(default_factory=dict)  # 各节内容摘要（主循环持有的"各章摘要"）
-    nlu_state: ConversationState = field(default_factory=ConversationState)  # 跨轮槽位记忆（nlu/state），随快照持久化
+    section_digests: dict[str, str] = field(default_factory=dict)  # 各节内容摘要（"各章摘要"）
     subagent_usage: dict[str, int] = field(
         default_factory=lambda: {"prompt": 0, "completion": 0}
-    )  # 子代理 token 用量（与主循环分开统计）
+    )  # 子代理 token 用量
     _issued_cells: list[str] = field(default_factory=list)
     _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section / write_section
-    # 提纲已提交且尚未等到用户表态：为真时 confirm_outline 拒绝自行确认。
-    # 用标记而非历史索引——上下文压缩会改写历史，循环内注入的纠偏提示
-    # 也是 user 角色，都不能算用户表态；只有真实用户输入算（note_user_turn）
-    _awaiting_outline_reply: bool = False
 
     def handlers(self) -> dict[str, Any]:
-        """工具名 → 处理函数，供 LLM 循环执行；统一包裹阶段文档注入。"""
+        """工具名 → 处理函数，供 MCP 层执行；统一包裹阶段文档注入与落盘。"""
         raw: dict[str, Any] = {
             "search_literature": self._search_literature,
             "set_target_chars": self._set_target_chars,
@@ -118,36 +102,49 @@ class ToolBox:
             "review_draft": self._review_draft,
             "finish_draft": self._finish_draft,
             "evaluate_draft": self._evaluate_draft,
-            "run_intent_eval": self._run_intent_eval,
+            "get_draft": self._get_draft,
+            "make_ppt_outline": self._make_ppt_outline,
+            "get_session_state": self._get_session_state,
+            "reset_session": self._reset_session,
             "remove_papers": self._remove_papers,
-            "export_docx": self._export_docx,
             "load_skill": self._load_skill,
             "read_todo": self._read_todo,
             "update_todo": self._update_todo,
         }
         return {
-            name: self._with_persist(self._with_stage_doc(name, fn))
+            name: self._with_notices(name, self._with_persist(name, fn))
             for name, fn in raw.items()
         }
 
-    def _with_persist(self, fn: Any) -> Any:
+    def _with_persist(self, name: str, fn: Any) -> Any:
         """调用成功后把会话快照落盘一次（断点续跑：状态变更即时持久化）。"""
 
         def wrapped(args: dict[str, Any]) -> str:
+            return fn(args)
+
+        def persisting(args: dict[str, Any]) -> str:
             result = fn(args)
             if self.store is not None:
                 self.store.save(self.snapshot())
             return result
 
-        return wrapped
+        # get_session_state / read_todo 是纯读：不触发落盘，但保留统一签名
+        return persisting if name not in ("get_session_state", "read_todo") else wrapped
 
-    def _with_stage_doc(self, name: str, fn: Any) -> Any:
-        """调用后把当前阶段的流程文档附在工具结果尾部（WorkflowManager 去重）。"""
+    def _with_notices(self, name: str, fn: Any) -> Any:
+        """调用后把当前阶段的流程文档附在结果尾部（WorkflowManager 去重）；
+        断点恢复提示块在首个工具结果一次性注入后清空。"""
 
         def wrapped(args: dict[str, Any]) -> str:
             result = fn(args)
+            parts = [result]
             doc = self.workflows.enter_doc(name)
-            return f"{result}\n\n---\n\n{doc}" if doc else result
+            if doc:
+                parts.append(doc)
+            if self.resume_notice:
+                parts.append(self.resume_notice)
+                self.resume_notice = ""
+            return "\n\n---\n\n".join(parts) if len(parts) > 1 else result
 
         return wrapped
 
@@ -205,10 +202,6 @@ class ToolBox:
                 status="ok", target_chars=target, note="与当前目标一致，未变更"
             )
         self.target_chars = target
-        self.messages[0]["content"] = (
-            build_system_prompt(self.skill_index, self.workflow_index, target)
-            + self.resume_block
-        )
         return _result(status="ok", target_chars=target)
 
     # ---- 指标估计 ----
@@ -313,7 +306,6 @@ class ToolBox:
                 hint="可携带更具体的 guidance 重试，或改用 submit_section 直接提交",
             )
         self.section_digests[name] = outcome["digest"]
-        fold_old_section_drafts(self.messages, name)
         fields: dict[str, Any] = {
             "status": "ok",
             "section": name,
@@ -405,7 +397,6 @@ class ToolBox:
         self.draft.begin(title, sections)
         # 重新提交提纲即重置确认状态：每次动笔前都要过一遍用户确认
         self._outline_confirmed = False
-        self._awaiting_outline_reply = True
         fields: dict[str, Any] = {
             "status": "pending_confirmation",
             "sections": [{"name": s.name, "budget": s.budget} for s in sections],
@@ -420,38 +411,27 @@ class ToolBox:
             )
         return _result(**fields)
 
-    def _confirm_outline(self, _args: dict[str, Any]) -> str:
-        """标记提纲已经用户确认；结构性校验：用户未回应提纲前不得自行确认。"""
+    def _confirm_outline(self, args: dict[str, Any]) -> str:
+        """标记提纲已经用户确认；结构性校验：user_approved 必须来自真实用户表态。"""
         if not self.draft.sections:
             return _error("尚未提交提纲，应先调用 begin_draft")
         if self._outline_confirmed:
             return _result(status="ok", note="提纲此前已确认，可直接 submit_section")
-        if self._awaiting_outline_reply:
+        if args.get("user_approved") is not True:
             return _error(
-                "用户尚未对提纲作出回应，禁止自行确认；"
+                "user_approved 未置为 true：用户尚未对提纲作出回应，禁止自行确认；"
                 "请结束本轮，向用户展示提纲并等待回复"
             )
         self._outline_confirmed = True
-        return _result(status="ok", note="提纲已确认，开始逐节 submit_section")
-
-    def note_user_turn(self) -> None:
-        """记录一次真实用户输入（PaperAgent.chat 开头调用）：解锁提纲确认。
-
-        与消息历史无关——上下文压缩会改写历史，循环内注入的纠偏提示也是
-        user 角色，都不能算用户表态；只有真实用户输入算。
-        """
-        self._awaiting_outline_reply = False
+        return _result(status="ok", note="提纲已确认，开始逐节 write_section / submit_section")
 
     def state_block(self) -> str:
-        """压缩时随摘要一并注入的权威状态块：清单、提纲确认与文献编号对照。
+        """权威状态块：清单、提纲确认与文献编号对照。
 
-        这些状态有 ToolBox 里的权威副本，不依赖模型转述，从机制上保证
-        压缩后不遗忘已确认的提纲、字数要求与引用编号。
+        这些状态有 ToolBox 里的权威副本，不依赖宿主转述：对话历史被压缩或
+        上下文走样时，get_session_state 以此为准。
         """
         parts: list[str] = []
-        known = render_state(self.nlu_state)
-        if known:
-            parts.append(f"用户已确认的任务槽位（后续轮次沿用）：{known}")
         if self.todo.steps:
             parts.append(f"任务清单（{self.todo.progress()}）：\n{self.todo.render()}")
         if self.draft.title:
@@ -501,7 +481,6 @@ class ToolBox:
                 hint=HINT_TOO_LONG,
             )
         section.content = content
-        fold_old_section_drafts(self.messages, name)
         fields: dict[str, Any] = {
             "status": "ok",
             "section": name,
@@ -580,7 +559,7 @@ class ToolBox:
         }
         if unquantified:
             fields["warning"] = (
-                "存在未量化的比较性表述（不阻塞导出，建议改写后重新提交对应节）"
+                "存在未量化的比较性表述（不阻塞交付，建议改写后重新提交对应节）"
             )
         return _result(**fields)
 
@@ -601,34 +580,69 @@ class ToolBox:
             data["hint"] = HINT_UNQUANTIFIED
         return _result(**data)
 
-    def _run_intent_eval(self, args: dict[str, Any]) -> str:
-        """跑意图回归集评测：逐条真实调用理解层，落盘报告并返回指标与达标结论。"""
-        limit = args.get("limit")
-        try:
-            cases = load_cases()
-            if limit is not None:
-                cases = cases[: max(1, int(limit))]
-        except (TypeError, ValueError):
-            return _error("limit 必须是正整数")
-        metrics = run_intent_eval(self.llm, cases)
-        report = render_report(metrics)
-        out_dir = Path(self.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        path = out_dir / "intent_eval.json"
-        path.write_text(
-            json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        baseline_ok = not check_targets(metrics)
+    def _get_draft(self, _args: dict[str, Any]) -> str:
+        """返回全文 Markdown 与文献编号列表，并把 references.json 落盘。
+
+        宿主取全文后交给文档工具（Offibot 的 docx/pptx 工具）排版成交付文件。
+        """
+        self.draft.build_markdown()
+        refs_path = self.draft.save_references(Path(self.output_dir))
+        references = [
+            {"index": i, "line": line}
+            for i, line in enumerate(self.draft.reference_lines(), start=1)
+        ]
         return _result(
-            n_cases=metrics["n_cases"],
-            intent_rate=metrics["intent_rate"],
-            slot_rate=metrics["slot_rate"],
-            false_clarify_rate=metrics["false_clarify_rate"],
-            baseline_ok=baseline_ok,
-            report=report,
-            path=str(path),
-            hint=None if baseline_ok else "未达标项详见 report；请检查近期对理解层提示词的改动",
+            status="ok",
+            title=self.draft.title,
+            total_chars=self.draft.total_chars(),
+            markdown=self.draft.markdown,
+            references=references,
+            references_file=str(refs_path),
         )
+
+    def _make_ppt_outline(self, _args: dict[str, Any]) -> str:
+        """生成 PPT 大纲交接物（ppt_outline.json/md），交给 Offibot 的 pptx 工具。"""
+        written = [s for s in self.draft.sections if s.content]
+        if not written:
+            return _error("尚无已提交的章节内容，先完成正文再生成 PPT 大纲")
+        name = sanitize_filename(self.draft.title or "未命名论文")
+        out_dir = Path(self.output_dir) / name
+        try:
+            ppt_json, ppt_markdown = export_ppt_outline(self.draft, out_dir, self.llm)
+        except Exception as exc:  # noqa: BLE001 - 大纲生成失败不阻塞全文交付
+            return _error(f"PPT 大纲生成失败: {exc}")
+        return _result(
+            status="ok",
+            ppt_outline=str(ppt_json),
+            ppt_summary=str(ppt_markdown),
+            note="ppt_outline.json 为结构化大纲（每页要点/证据/演讲备注），"
+            "可交给 Offibot 的 pptx 工具制作幻灯片",
+        )
+
+    def _get_session_state(self, _args: dict[str, Any]) -> str:
+        """返回权威会话状态：上下文走样时宿主以此对齐。"""
+        return _result(
+            status="ok",
+            target_chars=self.target_chars,
+            outline_confirmed=self._outline_confirmed,
+            state=self.state_block() or "（空会话：尚未提交提纲，无任务清单）",
+        )
+
+    def _reset_session(self, _args: dict[str, Any]) -> str:
+        """清空会话状态重新开始：草稿、文献库、清单、资料卡与台账全部重置。"""
+        self.draft = Draft()
+        self.todo = TodoList()
+        self.research_notes = []
+        self.section_digests = {}
+        self.metrics = MetricStore()
+        self._issued_cells = []
+        self._outline_confirmed = False
+        self.target_chars = 5000
+        self.workflows.reset()
+        self.skills.reset()
+        if self.store is not None:
+            self.store.save(self.snapshot())
+        return _result(status="ok", note="会话已重置，可开始新论文")
 
     def _expected_value_errors(self) -> list[str]:
         """校验全文表格中的†单元格都原样来自 estimate_metric 的返回。"""
@@ -650,43 +664,6 @@ class ToolBox:
         # 编号会重排，按旧编号记录的资料卡随之失效
         self.research_notes = []
         return _result(result=self.draft.remove_papers(indices))
-
-    # ---- 导出 ----
-
-    def _export_docx(self, args: dict[str, Any]) -> str:
-        errors = self.draft.citation_errors()
-        if errors:
-            return _result(status="blocked", errors=errors, hint=HINT_CITATION)
-        include_guides = args.get("include_guides", True)
-        if isinstance(include_guides, str):
-            include_guides = include_guides.strip().lower() not in {"false", "0", "no"}
-        name = sanitize_filename(self.draft.title or "未命名论文")
-        out_dir = Path(self.output_dir) / name
-        nodes = parse(self.draft.markdown)
-        docx_path = out_dir / f"{name}.docx"
-        export_docx(
-            nodes,
-            self.draft.references,
-            docx_path,
-            profile=self.style,
-            include_guides=include_guides,
-        )
-        references_path = self.draft.save_references(out_dir)
-        ppt_json, ppt_markdown = export_ppt_outline(self.draft, out_dir, self.llm)
-        fields: dict[str, Any] = {
-            "status": "ok",
-            "docx": str(docx_path),
-            "related_files": [str(references_path), str(ppt_json), str(ppt_markdown)],
-            "ppt_outline": str(ppt_json),
-            "ppt_summary": str(ppt_markdown),
-            "references": len(self.draft.references),
-        }
-        try:
-            tex_path = export_tex(nodes, self.draft.references, out_dir / f"{name}.tex")
-            fields["tex"] = str(tex_path)
-        except Exception as exc:  # tex 导出失败不阻塞 docx 交付
-            fields["tex_warning"] = f"LaTeX 源码导出失败: {exc}"
-        return _result(**fields)
 
     # ---- skill 加载 ----
 
@@ -720,7 +697,7 @@ class ToolBox:
     # ---- 内部装配 ----
 
     def snapshot(self) -> dict[str, Any]:
-        """当前可恢复状态快照（不含消息历史），供 SessionStore 落盘。"""
+        """当前可恢复状态快照（不含宿主对话），供 SessionStore 落盘。"""
         return {
             "todo": self.todo.to_json(),
             "target_chars": self.target_chars,
@@ -729,7 +706,6 @@ class ToolBox:
             "research_notes": self.research_notes,
             "section_digests": self.section_digests,
             "issued_cells": self._issued_cells,
-            "nlu_state": self.nlu_state.to_json(),
         }
 
     def restore(self, state: dict[str, Any]) -> None:
@@ -740,8 +716,6 @@ class ToolBox:
         except (TypeError, ValueError):
             pass
         self._outline_confirmed = state.get("outline_confirmed") is True
-        # 恢复后消息历史从零开始，「用户是否已回应提纲」以恢复后的首条用户输入为准
-        self._awaiting_outline_reply = False
         draft_state = state.get("draft")
         if isinstance(draft_state, dict):
             self.draft.load_state(draft_state)
@@ -751,7 +725,6 @@ class ToolBox:
             self.section_digests = state["section_digests"]
         if isinstance(state.get("issued_cells"), list):
             self._issued_cells = state["issued_cells"]
-        self.nlu_state = ConversationState.from_json(state.get("nlu_state"))
 
     def _progress(self) -> str:
         missing = self.draft.missing_sections()
@@ -759,7 +732,7 @@ class ToolBox:
         progress = f"已完成 {done}/{len(self.draft.sections)} 节"
         if not missing:
             return progress
-        # 写下一节前把预算送到眼前，比在提示词里重复字数更省也更醒目
+        # 写下一节前把预算送到眼前，比在工具描述里重复字数更省也更醒目
         upcoming = self.draft.get_section(missing[0])
         budget = f"预算 {upcoming.budget} 字" if upcoming.budget else "不限字数"
         return f"{progress}；下一节「{upcoming.name}」{budget}"

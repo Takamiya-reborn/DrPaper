@@ -85,7 +85,7 @@ class Compactor:
     keep_recent: int = KEEP_RECENT
     # 压缩时随摘要注入的权威状态快照（ToolBox 状态块，不依赖模型转述）
     state_snapshot: Callable[[], str] | None = None
-    # 摘要调用的用量回调（计入界面统计）；PaperAgent.chat 每轮刷新
+    # 摘要调用的用量回调（计入用量统计）；service 每次装配时接入
     usage_cb: Callable[[int, int, int], None] | None = None
     compactions: int = 0  # 累计压缩次数（观测用）
 

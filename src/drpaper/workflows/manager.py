@@ -110,6 +110,10 @@ class WorkflowManager:
             lines.append(f"- {wf.name}: {wf.description}（阶段: {chain}）")
         return "\n".join(lines)
 
+    def reset(self) -> None:
+        """清空阶段推进记录：新会话重新开始时各阶段文档需要重新注入。"""
+        self._entered = {}
+
     def enter_doc(self, tool: str) -> str:
         """模型调用了某阶段的入口工具：首次进入更晚阶段时返回注入文档，否则空串。
 

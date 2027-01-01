@@ -1,8 +1,7 @@
-"""首次配置向导测试：逐字段引导写入 .env、必填留空回退模板（不触碰真实 .env）。"""
+"""配置加载测试：模板生成、provider 识别与 load_config（不触碰真实 .env）。"""
 
 from __future__ import annotations
 
-import builtins
 from pathlib import Path
 
 import pytest
@@ -10,66 +9,74 @@ import pytest
 from drpaper.app import config
 
 
-def _with_env_path(monkeypatch, tmp_path: Path, choice: int = 0) -> Path:
-    env_path = tmp_path / ".env"
-    monkeypatch.setattr(config, "ENV_PATH", env_path)
-    # 向导第一步是按键式选择菜单（msvcrt），测试环境直接注入选择结果
-    monkeypatch.setattr(
-        "drpaper.app.selector.select_option",
-        lambda title, options: choice,
-    )
-    return env_path
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch, tmp_path):
+    """隔离真实环境变量与运行目录 .env，测试互不污染。"""
+    monkeypatch.setattr(config, "ENV_PATH", tmp_path / ".env")
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CURRENT_MODEL",
+                 "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "DRPAPER_OUTPUT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
 
 
-def _feed(monkeypatch, answers: list[str]) -> None:
-    """把 input() 改成按序返回预置回答，耗尽后视为 EOF（留空）。"""
-    queue = list(answers)
-
-    def fake_input(_prompt: str) -> str:
-        if not queue:
-            raise EOFError
-        return queue.pop(0)
-
-    monkeypatch.setattr(builtins, "input", fake_input)
-
-
-def test_wizard_writes_openai_env_and_returns_true(monkeypatch, tmp_path):
-    env_path = _with_env_path(monkeypatch, tmp_path)
-    _feed(monkeypatch, ["sk-test-123", "gpt-4o-mini", "https://api.example.com/v4"])
-    assert config.interactive_setup() is True
-    text = env_path.read_text(encoding="utf-8")
-    assert "CURRENT_MODEL=gpt-4o-mini" in text
-    assert "OPENAI_API_KEY=sk-test-123" in text
-    assert "OPENAI_BASE_URL=https://api.example.com/v4" in text
-    assert "# ANTHROPIC_API_KEY=" in text  # 未选的密钥以注释占位
-
-
-def test_wizard_blank_base_url_comments_it_out(monkeypatch, tmp_path):
-    env_path = _with_env_path(monkeypatch, tmp_path, choice=1)  # 选 Anthropic
-    _feed(monkeypatch, ["ak-anthropic", "claude-sonnet-4-5", ""])
-    assert config.interactive_setup() is True
-    text = env_path.read_text(encoding="utf-8")
-    assert "ANTHROPIC_API_KEY=ak-anthropic" in text
-    assert "# OPENAI_API_KEY=" in text
-    assert "\nANTHROPIC_BASE_URL=" not in text  # 留空 → 注释占位，不产生空值行
-    assert "# ANTHROPIC_BASE_URL=" in text
-
-
-def test_wizard_blank_required_field_falls_back_to_template(monkeypatch, tmp_path):
-    env_path = _with_env_path(monkeypatch, tmp_path)
-    _feed(monkeypatch, ["1", "", "gpt-4o-mini"])  # 密钥留空 → 放弃
-    assert config.interactive_setup() is False
-    text = env_path.read_text(encoding="utf-8")
-    assert "CURRENT_MODEL=" in text  # 模板已生成，值留空
+def test_template_generated_when_missing(tmp_path):
+    config.ENV_PATH = tmp_path / ".env"
+    assert config._ensure_env_template() is True
+    text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "CURRENT_MODEL=" in text
     assert "OPENAI_API_KEY=" in text
+    # 已存在时不再生成
+    assert config._ensure_env_template() is False
 
 
-def test_wizard_ctrl_c_counts_as_blank(monkeypatch, tmp_path):
-    env_path = _with_env_path(monkeypatch, tmp_path)
+def test_provider_detection(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert config.configured_providers() == ["openai"]
 
-    def fake_input(_prompt: str) -> str:
-        raise KeyboardInterrupt
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ak-test")
+    assert config.configured_providers() == ["openai", "anthropic"]
 
-    monkeypatch.setattr(builtins, "input", fake_input)
-    assert config.interactive_setup() is False
-    assert (tmp_path / ".env").exists()  # 模板兜底
+
+def test_load_config_openai(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("CURRENT_MODEL", "gpt-4o-mini")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.example.com/v1")
+    cfg = config.load_config()
+    assert cfg.provider == "openai"
+    assert cfg.model == "gpt-4o-mini"
+    assert cfg.base_url == "https://api.example.com/v1"
+
+
+def test_load_config_anthropic(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ak-test")
+    monkeypatch.setenv("CURRENT_MODEL", "claude-sonnet-4-5")
+    cfg = config.load_config()
+    assert cfg.provider == "anthropic"
+    assert cfg.model == "claude-sonnet-4-5"
+
+
+def test_load_config_requires_model(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    with pytest.raises(SystemExit, match="CURRENT_MODEL"):
+        config.load_config()
+
+
+def test_load_config_requires_key(monkeypatch):
+    with pytest.raises(SystemExit, match="API"):
+        config.load_config()
+
+
+def test_load_config_ambiguous_provider(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ak-test")
+    with pytest.raises(SystemExit, match="多个 API 密钥"):
+        config.load_config()
+
+
+def test_load_config_explicit_provider(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ak-test")
+    monkeypatch.setenv("CURRENT_MODEL", "gpt-4o-mini")
+    # 显式 provider 绕过多密钥歧义
+    cfg = config.load_config(provider="openai")
+    assert cfg.provider == "openai"

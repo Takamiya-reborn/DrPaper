@@ -2,7 +2,7 @@
 
 快照内容由 ToolBox.snapshot() 组装（它最清楚自己的状态结构），本模块只管
 磁盘读写：每次工具调用后整文件覆写，进程被杀最多丢一次工具调用的增量；
-重启时 PaperAgent 读取并恢复，从清单第一个未完成步骤继续。
+重启时 agent.service 读取并恢复，从清单第一个未完成步骤继续。
 """
 
 from __future__ import annotations

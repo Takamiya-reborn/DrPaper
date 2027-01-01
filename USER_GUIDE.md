@@ -1,6 +1,6 @@
-# DrPaper 用户手册
+# DrPaper 发行版用户手册（@drpaper/master）
 
-本手册面向拿到打包版 DrPaper、但没有 Python 和 uv 环境的 Windows 用户。发行版不需要安装 Python，也不需要执行 `uv sync`；只要准备好一个 OpenAI 兼容接口即可运行。
+本手册面向拿到打包版 `drpaper.exe`、但没有 Python 和 uv 环境的 Windows 用户。发行版不需要安装 Python，也不需要执行 `uv sync`；接入 CherryStudio 等 MCP 客户端后即可使用。
 
 ## 1. 放置程序
 
@@ -11,166 +11,92 @@ D:\Apps\DrPaper\
   drpaper.exe
 ```
 
-建议不要把程序放在 `C:\Program Files\` 等需要管理员权限的目录中，因为程序默认会在运行目录创建配置文件、用户资源目录和输出文件。之后自定义排版规范、检索源、技能等资源时，也都放在 `drpaper.exe` 的同级目录。
+建议不要把程序放在 `C:\Program Files\` 等需要管理员权限的目录中，因为程序默认会在 exe 同级创建配置文件（`.env`）、用户资源目录（`skills/`、`workflows/`、`sources.yaml` 等）和工作区（`.drpaper/`、`.output/`）。
 
-注意：程序启动时需要先解包运行时文件，双击后**等待几秒**再出现欢迎界面属正常现象；部分杀毒软件可能对 PyInstaller 单文件程序误报，添加信任即可。
+注意：程序启动时需要先解包运行时文件，首次接入后**等待几秒**才能就绪属正常现象；部分杀毒软件可能对 PyInstaller 单文件程序误报，添加信任即可。
 
-## 2. 配置模型接口
+## 2. 配置内部模型接口（.env）
 
-首次启动会进入**配置向导**：程序逐项提示你粘贴接口类型、API 密钥、模型名称（接口地址可留空），填完自动写入 `drpaper.exe` 同级的 `.env` 并继续启动。每项直接回车即留空，必填项留空则生成空白模板，可退出后手动编辑。
+`@drpaper/master` 里有四类工作由**内部模型**完成，与你在聊天界面使用的宿主模型无关：
 
-也可以跳过向导，自己新建一个名为 `.env` 的纯文本文件。注意文件名不是 `.env.txt`；在资源管理器中可以开启“文件扩展名”显示来确认。
+- 写作子代理逐节撰写正文（质量核心）
+- 调研子代理与审校子代理
+- 中文课题 → 英文检索词的改写
+- 指标抽取与语言质量判分
 
-DrPaper 支持 OpenAI 兼容接口和 Anthropic 原生接口，两者填其一即可。最小配置如下：
-
-```dotenv
-CURRENT_MODEL=你的模型名称
-OPENAI_API_KEY=你的_API_Key
-```
-
-如果使用 OpenAI 官方接口，以上两项即可。如果使用其他兼容 OpenAI API 的服务，再填写接口地址：
+因此首次使用前需要配置一个 API 接口：在 exe 同级新建一个名为 `.env` 的纯文本文件（注意不是 `.env.txt`），填入：
 
 ```dotenv
 CURRENT_MODEL=你的模型名称
 OPENAI_API_KEY=你的_API_Key
-OPENAI_BASE_URL=https://你的服务地址/v1
 ```
 
-如果使用 Anthropic 官方接口：
+支持 OpenAI 兼容接口和 Anthropic 原生接口，两者填其一即可；第三方兼容服务再加一行 `OPENAI_BASE_URL=接口根地址`。没配 `.env` 时工具调用会返回配置错误提示，按提示补齐即可，不影响其他已接入的服务器。
 
-```dotenv
-CURRENT_MODEL=claude-sonnet-4-5
-ANTHROPIC_API_KEY=你的_API_Key
+## 3. 接入 MCP 客户端
+
+以 CherryStudio 为例，在 MCP 服务器设置中添加（JSON 中路径写 `/` 或转义的 `\\`）：
+
+```json
+{
+  "mcpServers": {
+    "@drpaper/master": {
+      "command": "<drpaper.exe 的路径>"
+    }
+  }
+}
 ```
 
-同时填了两家密钥时，启动会出现选择菜单（方向键移动、Enter 确认），选定本次调用的接口；选择仅本次会话有效，下次启动会重新询问。只填写一个密钥则不会出现菜单。
+保存后确认 `@drpaper/master` 显示已连接（绿色/启用状态）。
 
-可用配置项：
+附属的 Office 文件工具 `@drpaper/offibot`（Word / Excel / PPT）有自己的接入配置，见 [Offibot 仓库](https://github.com/Takamiya-reborn/Offibot)。接入后可把论文全文排版成 docx、把 PPT 大纲做成幻灯片；不装它也能用检索、起草、诊断、查新等纯文本能力，只是拿不到最终文档文件。
 
-| 配置项                     | 必填   | 作用                                                                 |
-| -------------------------- | ------ | -------------------------------------------------------------------- |
-| `CURRENT_MODEL`            | 是     | 使用的模型名；必须由接口服务商支持                                   |
-| `OPENAI_API_KEY`           | 二选一 | OpenAI 或兼容服务的 API 密钥。DrPaper 不提供密钥，需向所用服务商申请 |
-| `ANTHROPIC_API_KEY`        | 二选一 | Anthropic 的 API 密钥                                                |
-| `OPENAI_BASE_URL`          | 否     | OpenAI 兼容接口的根地址；使用官方 OpenAI 时通常留空                  |
-| `ANTHROPIC_BASE_URL`       | 否     | Anthropic 接口根地址；使用官方 Anthropic 时通常留空                  |
-| `SEMANTIC_SCHOLAR_API_KEY` | 否     | Semantic Scholar 密钥；用于提高文献检索速率，不填也可使用免费额度    |
-| `OPENALEX_MAILTO`          | 否     | OpenAlex 礼貌池邮箱；用于提高请求稳定性，不填也可检索                |
-| `DRPAPER_OUTPUT_DIR`       | 否     | 输出目录；默认为运行目录下的 `.output`                               |
+之后陆续加入的 `@drpaper/*` 工具沿用同一注册约定，`@drpaper/master` 是工具组的主服务。
 
-示例（OpenAI 兼容服务）：
+## 4. 怎么用
 
-```dotenv
-CURRENT_MODEL=gpt-4o-mini
-OPENAI_API_KEY=sk-xxxxxxxx
-OPENAI_BASE_URL=https://api.openai.com/v1
-# SEMANTIC_SCHOLAR_API_KEY=可选
-# OPENALEX_MAILTO=你的邮箱
-# DRPAPER_OUTPUT_DIR=.output
-```
+接入后直接用自然语言对话即可，示例：
 
-请不要把包含真实密钥的 `.env` 发给他人、提交到 Git，或截图公开。更换服务商时只需修改 `.env`，不需要重新打包。
+- **起草论文**：`研究方向是大语言模型，课题是"检索增强生成缓解大模型幻觉"，正文 5000 字左右`——工具组会先检索真实文献、给出提纲请你确认，确认后逐节撰写；期间你的对话模型会把进度和提纲展示给你
+- **诊断/润色**：`帮我看看这段引言有什么问题`（附上文字）
+- **查新**：`这个课题有没有人做过`
+- **成稿排版**：起草完成后说 `用 Offibot 把论文排成 Word，再生成答辩 PPT`
+- **重新开始**：`放弃当前论文，重新开一篇`
 
-## 3. 启动程序
+> 检索与调研过程每次都是真实调用 arXiv / OpenAlex / Semantic Scholar，耐心等待是正常现象；建议给内部模型选一个能力较强的型号（写作质量由它决定）。
 
-推荐在 PowerShell 中启动，这样可以看到错误信息，也能方便传入本地文献库：
+## 5. 工作区与产出文件
 
-```powershell
-cd D:\Apps\DrPaper
-.\drpaper.exe
-```
+所有落盘文件都在工作区里（默认 exe 同级；客户端启动目录不可控时，可在客户端配置里给 `@drpaper/master` 加环境变量 `DRPAPER_WORKSPACE` 指定工作区根目录）：
 
-看到欢迎信息和 `你>` 提示后即可输入需求，例如：
+| 路径                                  | 内容                                                         |
+| ------------------------------------- | ------------------------------------------------------------ |
+| `.output/references.json`             | 当前论文的文献库（编号、标题、作者、DOI 等完整元数据）       |
+| `.output/<论文题目>/eval.json`        | 质量评分卡（五项任务得分与基线差值）                         |
+| `.output/<论文题目>/ppt_outline.json` | 结构化 PPT 大纲（交给 Offibot 制作幻灯片）                   |
+| `.drpaper/session.json`               | 会话快照：exe 重启后自动恢复未完成草稿，发送「继续」即可接续 |
 
-```text
-研究方向是大语言模型，课题是“检索增强生成缓解大模型幻觉”，正文 5000 字左右。
-```
+## 6. 自定义资源
 
-程序会先检索文献，再流式输出回答。生成论文时需要等待多个网络请求和模型调用完成，请不要在没有看到本轮结束前关闭窗口。输入 `exit` 或 `quit`，或者按 `Ctrl+C`，可以退出会话；单轮处理中按 `Ctrl+C` 会中断当前轮次，但通常可以继续输入下一条请求。
+全部可选，无需重新打包：
 
-也可以在资源管理器中双击 `drpaper.exe` 启动。若窗口一闪而过，请改用上面的 PowerShell 方式启动，以便读取具体报错。
+| 资源                          | 位置（exe 同级） | 作用                                                                       |
+| ----------------------------- | ---------------- | -------------------------------------------------------------------------- |
+| `sources.yaml`                | exe 同级         | 增删检索源、调整分层与预算；挂载自己的本地文献库（BibTeX / RIS / JSONL）   |
+| `eval.yaml` / `baseline.yaml` | exe 同级         | 调整评分权重与阈值；回填自己的基线分数                                     |
+| `skills/`                     | exe 同级         | 自定义技能：`skills/<名称>/SKILL.md`（frontmatter 含 name 与 description） |
+| `workflows/`                  | exe 同级         | 自定义起草流程：`workflows/<名称>/WORKFLOW.md` + `stages/` 阶段文档        |
 
-## 4. 查看生成结果
+## 7. 常见问题
 
-默认结果位于 exe 同级目录：
+**Q：工具调用报「配置错误：未检测到 API 密钥」？**
+`.env` 没放对位置或没填：必须与 `drpaper.exe` 同目录，且包含 `CURRENT_MODEL` 与至少一个 API 密钥。
 
-```text
-D:\Apps\DrPaper\.output\<论文题目>\
-  <论文题目>.docx       # 主要交付文档，可用 Word 打开
-  <论文题目>.tex        # LaTeX 源码，公式保留，可自行编译
-  ppt_outline.json       # PPT Agent 可读取的结构化大纲
-  ppt_outline.md         # 可人工查看和修改的 PPT 大纲
-  references.json        # 本次论文实际登记的文献库
-  eval.json              # 质量评分卡（起草流程完成后生成）
-```
+**Q：连接成功但调用工具很慢？**
+单文件 exe 每次启动要解压运行时（数秒）；之后首次工具调用还要装配检索源。属正常现象。
 
-如果设置了 `DRPAPER_OUTPUT_DIR`，上述 `.output` 会替换为该配置指定的目录。输出目录可以复制、备份或删除，不影响程序本身。论文题目来自对话内容，目录名经过文件名清理；不要在程序运行过程中手动修改当前论文的输出目录。
+**Q：正文里的†数值是什么？**
+是工具基于文献统计给出的**预期参考区间**，不是实验结果——论文定稿前必须替换为你自己的实测数据，直接保留属于学术造假（详见 README 的「数据必须替换」一节）。
 
-## 5. 使用自己的文献库
-
-启动时用 `--library` 传入 BibTeX、RIS、JSONL 文件或目录，可以同时传入多个路径：
-
-```powershell
-.\drpaper.exe --library "D:\文献\RAG 课题" --library "D:\文献\重点论文.bib"
-```
-
-目录会递归读取支持的文件。用户文献会优先检索和引用；与在线结果重复时，优先保留用户文件中的元数据。支持格式和 JSONL 字段见 [README.md](README.md#外接本地文献库)。路径包含空格时必须用引号包起来。
-
-如果希望每次启动都自动挂载同一批文献，可在 exe 同级创建 `sources.yaml`，在 `sources.local_library.paths` 中填写路径。路径可以写绝对路径，也可以写相对于 exe 运行目录的路径：
-
-```yaml
-sources:
-  local_library:
-    enabled: true
-    paths:
-      - "D:\\文献\\RAG 课题"
-      - "my-refs.bib"
-```
-
-## 6. 自定义排版、技能和检索设置
-
-发行版支持通过 exe 同级文件覆盖默认资源，不需要改源码或重新打包：
-
-| 目录或文件      | 用途                                                                  |
-| --------------- | --------------------------------------------------------------------- |
-| `profiles\`     | 自定义 Word 排版样式；放入 `default.yaml` 可作为默认样式              |
-| `skills\`       | 自定义 Agent 技能；每个技能目录必须包含 `SKILL.md`                    |
-| `workflows\`    | 自定义工作流程文档；调整起草各阶段的验收标准与注意事项，只改 Markdown |
-| `sources.yaml`  | 开关和调整 arXiv、OpenAlex、Semantic Scholar 以及本地文献库           |
-| `eval.yaml`     | 调整论文质量评估的权重和阈值                                          |
-| `baseline.yaml` | 保存自己的质量评分基线                                                |
-
-第一次使用建议先不要修改这些文件，确认基本流程可运行后，再按 README 中的[自定义排版样式](README.md#自定义排版样式)、[自定义 skills](README.md#自定义-skills)和[自定义 workflow](README.md#自定义-workflow)操作。升级发行版时，建议先备份 exe 同级的 `.env`、`profiles\`、`skills\`、`workflows\`、`sources.yaml` 以及 `.output\`，再替换程序文件。
-
-## 常见问题
-
-**提示“未检测到 API 密钥”**
-
-首次启动如果没有 `.env`，程序会在运行目录自动生成配置模板，并在提示中给出该文件的完整路径。用记事本打开提示中的 `.env`，填写 `CURRENT_MODEL=...` 和 `OPENAI_API_KEY=...`（或 `ANTHROPIC_API_KEY=...`），保存后重新启动。如果已有 `.env` 但没填 key，提示同样会给出文件路径，按路径检查填写即可。注意文件名不是 `.env.txt`；从 PowerShell 进入 exe 目录后再运行，不要从不确定的工作目录启动。
-
-**提示连接失败、超时或文献为空**
-
-确认电脑可以访问 LLM 接口、arXiv、OpenAlex 和 Semantic Scholar；公司代理或防火墙可能需要放行这些请求。若 LLM 服务商不是 OpenAI 官方，请检查 `OPENAI_BASE_URL` 是否为该服务商要求的 OpenAI 兼容地址，并确认 `CURRENT_MODEL` 名称正确。
-
-**双击后窗口立即关闭**
-
-在 PowerShell 中运行 `.\drpaper.exe`，保留错误输出再排查。常见原因是 `.env` 缺失、密钥无效、模型名错误或网络不可用。
-
-**中文或状态动画显示异常**
-
-使用 Windows Terminal 或 PowerShell 启动，并确保终端使用 UTF-8。程序会尽量降级处理不支持的字符，但旧版控制台可能无法正确显示旋转符号。
-
-**Word 中的公式或字体与预期不同**
-
-Word 原生公式转换依赖本机 Word 的显示能力；字体需要在本机安装。转换失败时文档会保留可读的公式文本，同时可以使用同目录的 `.tex` 源码进行 LaTeX 编译。
-
-## 发布者如何生成发行版
-
-下面步骤只适用于项目维护者，不是普通用户的安装步骤。需要 Python ≥ 3.13 和 uv：
-
-```bash
-uv sync
-uv run pyinstaller package.spec --noconfirm
-```
-
-生成目录为 `dist/drpaper/`，其中包含 `drpaper.exe`。发布时必须将整个目录压缩后再分发；不要只发送 exe。可以先在一台没有 Python 环境的 Windows 机器上按本手册前面的步骤做一次干净测试，确认 `.env`、启动、联网检索和 Word 导出均正常。
+**Q：怎么彻底重开一篇论文？**
+对话里说「重置会话/重新开始」即可（会触发 reset_session）；或删除工作区里的 `.drpaper/session.json` 后重启客户端。
