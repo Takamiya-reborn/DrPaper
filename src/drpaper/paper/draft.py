@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,7 @@ class Draft:
 
     def __init__(self) -> None:
         self.title: str = ""
+        self.paper_id: str = ""  # 产物目录键（id8）：begin_draft 时铸造，此后不变
         self.sections: list[Section] = []
         self.markdown: str = ""
         self.references: list[Paper] = []
@@ -95,9 +97,16 @@ class Draft:
     # ---- 大纲与分节 ----
 
     def begin(self, title: str, sections: list[Section]) -> None:
-        """重置题目与分节状态，重新起草；文献库保留。"""
+        """重置题目与分节状态，重新起草；文献库与产物目录键保留。"""
         self.title = title
         self.sections = sections
+        self.ensure_paper_id()
+
+    def ensure_paper_id(self) -> str:
+        """确保产物目录键存在（首次铸造，之后恒定），返回当前值。"""
+        if not self.paper_id:
+            self.paper_id = uuid.uuid4().hex[:8]
+        return self.paper_id
 
     def get_section(self, name: str) -> Section:
         """按名称精确取节，找不到时抛出带可用节名的 KeyError。"""
@@ -146,6 +155,7 @@ class Draft:
         """草稿完整状态快照：题目、大纲各节与文献库，供 SessionStore 落盘。"""
         return {
             "title": self.title,
+            "paper_id": self.ensure_paper_id(),
             "sections": [
                 {"name": s.name, "budget": s.budget, "content": s.content}
                 for s in self.sections
@@ -156,6 +166,9 @@ class Draft:
     def load_state(self, state: dict[str, Any]) -> None:
         """从快照恢复草稿；非法条目跳过，不阻塞会话其余状态的恢复。"""
         self.title = str(state.get("title", ""))
+        # 旧快照无 paper_id 时现场补铸，保证产物目录键始终存在且此后恒定
+        self.paper_id = str(state.get("paper_id", "")).strip()
+        self.ensure_paper_id()
         self.sections = []
         for item in state.get("sections", []):
             if not isinstance(item, dict) or not str(item.get("name", "")).strip():
@@ -262,18 +275,3 @@ class Draft:
             encoding="utf-8",
         )
         return [md_path, ref_path]
-
-    def save_references(self, output_dir: str | Path) -> Path:
-        """保存文献库；最终交付导出不再写入原稿文件。"""
-        out = Path(output_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        ref_path = out / "references.json"
-        ref_path.write_text(
-            json.dumps(
-                [asdict(paper) for paper in self.references],
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        return ref_path

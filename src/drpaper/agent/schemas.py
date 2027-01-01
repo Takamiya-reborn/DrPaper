@@ -355,9 +355,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_draft",
-            "description": "读取当前论文全文（Markdown，含 [n] 引用标记）与文献编号列表，并把 references.json 落盘到 .output/<题名>/ 子目录。"
-            "finish_draft 通过后调用：把返回的全文与文献列表交给文档工具（如 Offibot 的 docx 工具）排版成 Word，"
-            "或直接展示给用户。各节尚未写完时返回当前进度。",
+            "description": "读取当前论文全文（Markdown，含 [n] 引用标记）与文献编号列表，"
+            "并把 draft.md 与 references.json 落盘到 .output/papers/<id>-<题名>/ 目录（返回 handoff_dir）。"
+            "finish_draft 通过后调用：把 handoff_dir 路径交给文档工具（如 Offibot 的 docx 工具）排版成 Word，"
+            "或直接展示给用户全文。各节尚未写完时返回当前进度。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -365,9 +366,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "make_ppt_outline",
-            "description": "把答辩/汇报 PPT 大纲落盘为交接物（ppt_outline.json + ppt_outline.md），"
-            "可交给文档工具（如 Offibot 的 pptx 工具）制作幻灯片。大纲内容由你从已完成的论文"
-            "归纳生成（结构见 outline 参数），服务端校验结构后写文件；"
+            "description": "把答辩/汇报 PPT 大纲落盘为交接物（ppt_outline.json + ppt_outline.md，"
+            "返回 handoff_dir），把该目录路径交给文档工具（如 Offibot 的 pptx 工具）制作幻灯片。"
+            "大纲内容由你从已完成的论文归纳生成（结构见 outline 参数），服务端校验结构后写文件；"
             "只用论文中已有的信息，不补造内容。finish_draft 通过后调用。",
             "parameters": {
                 "type": "object",

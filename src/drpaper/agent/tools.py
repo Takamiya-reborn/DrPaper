@@ -38,7 +38,7 @@ from drpaper.eval import run_evaluation
 from drpaper.eval.claims import scan_claims
 from drpaper.eval.config import EvalConfig, load_baseline, load_eval_config
 from drpaper.eval.tasks import HARD_KINDS, LANGUAGE_RUBRIC
-from drpaper.export.naming import sanitize_filename
+from drpaper.export.manifest import paper_dir_name, record as record_manifest
 from drpaper.export.ppt_outline_writer import export_ppt_outline
 from drpaper.literature.base import SearchProvider
 from drpaper.literature.present import paper_card
@@ -446,7 +446,8 @@ class ToolBox:
             )
             parts.append(
                 f"当前草稿「{self.draft.title}」：目标 {self.target_chars} 字，"
-                f"{confirmed}，已完成 {done}/{len(self.draft.sections)} 节。大纲：\n{outline}"
+                f"{confirmed}，已完成 {done}/{len(self.draft.sections)} 节。大纲：\n{outline}\n"
+                f"产物目录（交接给 Offibot 时传此路径）：{self._paper_dir()}"
             )
         if self.draft.references:
             verified = sum(1 for p in self.draft.references if p.uid in self._verified_uids)
@@ -582,9 +583,16 @@ class ToolBox:
         return _result(**fields)
 
     def _paper_dir(self) -> Path:
-        """论文产物子目录：.output/<题名>/（eval、references、PPT 大纲统一落这里）。"""
-        return Path(self.output_dir) / sanitize_filename(
-            self.draft.title or "未命名论文"
+        """论文产物子目录：.output/papers/<id8>-<题名slug>/（产物与台账统一落这里）。
+
+        目录键是 begin_draft 时铸造的 id8，此后恒定——题目改名不影响已产出的
+        文件路径；目录不在此处创建，由真正落盘的工具负责。
+        """
+        self.draft.ensure_paper_id()
+        return (
+            Path(self.output_dir)
+            / "papers"
+            / paper_dir_name(self.draft.paper_id, self.draft.title or "未命名论文")
         )
 
     def _evaluate_draft(self, _args: dict[str, Any]) -> str:
@@ -598,6 +606,13 @@ class ToolBox:
             self.draft, self._issued_cells, self.eval_config, self.baseline
         )
         path = scorecard.save(self._paper_dir() / "eval.json")
+        record_manifest(
+            self._paper_dir(),
+            "evaluate_draft",
+            {"eval.json": path},
+            paper_id=self.draft.paper_id,
+            title=self.draft.title,
+        )
         data = scorecard.to_dict()
         data["path"] = str(path)
         data["language_rubric"] = LANGUAGE_RUBRIC
@@ -607,12 +622,21 @@ class ToolBox:
         return _result(**data)
 
     def _get_draft(self, _args: dict[str, Any]) -> str:
-        """返回全文 Markdown 与文献编号列表，并把 references.json 落盘。
+        """返回全文 Markdown 与文献编号列表，并把 draft.md + references.json 落盘。
 
-        宿主取全文后交给文档工具（Offibot 的 docx/pptx 工具）排版成交付文件。
+        全文与文献库同时落盘（排版事实源在磁盘上，不依赖宿主对话历史）；
+        宿主交接时向文档工具（Offibot）传 handoff_dir 一个路径即可。
         """
         self.draft.build_markdown()
-        refs_path = self.draft.save_references(self._paper_dir())
+        out_dir = self._paper_dir()
+        md_path, refs_path = self.draft.save(str(out_dir))
+        record_manifest(
+            out_dir,
+            "get_draft",
+            {"draft.md": md_path, "references.json": refs_path},
+            paper_id=self.draft.paper_id,
+            title=self.draft.title,
+        )
         references = [
             {"index": i, "line": line}
             for i, line in enumerate(self.draft.reference_lines(), start=1)
@@ -623,7 +647,9 @@ class ToolBox:
             total_chars=self.draft.total_chars(),
             markdown=self.draft.markdown,
             references=references,
+            draft_file=str(md_path),
             references_file=str(refs_path),
+            handoff_dir=str(out_dir),
         )
 
     def _make_ppt_outline(self, args: dict[str, Any]) -> str:
@@ -642,12 +668,19 @@ class ToolBox:
             ppt_json, ppt_markdown = export_ppt_outline(outline, out_dir)
         except ValueError as exc:
             return _error(f"PPT 大纲结构不合法: {exc}")
+        record_manifest(
+            out_dir,
+            "make_ppt_outline",
+            {p.name: p for p in (ppt_json, ppt_markdown)},
+            paper_id=self.draft.paper_id,
+            title=self.draft.title,
+        )
         return _result(
             status="ok",
             ppt_outline=str(ppt_json),
             ppt_summary=str(ppt_markdown),
-            note="ppt_outline.json 为结构化大纲（每页要点/证据/演讲备注），"
-            "可交给 Offibot 的 pptx 工具制作幻灯片",
+            handoff_dir=str(out_dir),
+            note="交接物统一在 handoff_dir 里：把该目录路径交给 Offibot 的 pptx 工具制作幻灯片",
         )
 
     def _get_session_state(self, _args: dict[str, Any]) -> str:

@@ -61,8 +61,9 @@ MCP 宿主（CherryStudio / Claude Desktop / ...）
 
 **交付交接**（文档文件的实际写出由 `@drpaper/offibot` 完成）
 
-- `get_draft`：取全文 Markdown 与文献编号列表，并落盘 `references.json`——宿主拿去交给 Offibot 的 docx 工具排版成 Word
-- `make_ppt_outline`：把宿主模型归纳的结构化答辩/汇报 PPT 大纲（每页要点/证据/演讲备注）落盘为交接物，交给 Offibot 的 pptx 工具制作幻灯片
+- `get_draft`：取全文 Markdown 与文献编号列表，并把 `draft.md` + `references.json` 落盘到论文产物目录 `.output/papers/<id>-<题名>/`——宿主把返回的 `handoff_dir` 路径交给 Offibot 的 docx 工具排版成 Word
+- `make_ppt_outline`：把宿主模型归纳的结构化答辩/汇报 PPT 大纲（每页要点/证据/演讲备注）落盘为交接物，`handoff_dir` 交给 Offibot 的 pptx 工具制作幻灯片
+- **产物台账**：论文目录内的 `manifest.json` 记录每个文件的生成工具、时间与内容指纹（sha256），交接与溯源只对一个目录，版本对得上
 - **会话状态**：`get_session_state` 提供权威状态查询（清单、提纲确认、文献编号对照），长会话上下文走样时以此对齐；`reset_session` 重开新论文
 - **缓存清理**：`clear_cache` 清理由本工具产生的磁盘垃圾——`runtime` 运行工作区（.drpaper/）、`output` 产物目录（.output/）、`all` 全清（卸载工具前使用）；用户配置不受影响
 

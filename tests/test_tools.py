@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -172,8 +173,30 @@ def test_get_draft_returns_markdown_and_references(tmp_path):
     assert result["status"] == "ok"
     assert "引言正文" in result["markdown"]
     assert result["references"][0]["index"] == 1
-    paper_dir = tmp_path / "检索增强生成缓解大模型幻觉研究"
+    paper_dir = Path(result["handoff_dir"])
+    assert paper_dir.parent == tmp_path / "papers"
+    assert paper_dir.name.split("-")[0] == tb.draft.paper_id
+    # 全文与文献库同时落盘，台账登记了本次产出
+    assert (paper_dir / "draft.md").exists()
     assert (paper_dir / "references.json").exists()
+    manifest = json.loads((paper_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["artifacts"]["draft.md"]["tool"] == "get_draft"
+    assert manifest["artifacts"]["draft.md"]["sha256"]
+
+
+def test_paper_dir_stable_across_snapshot_roundtrip(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb._submit_section({"name": "1 引言", "content": "正文。"})
+    tb._get_draft({})
+    first = Path(parse(tb._get_draft({}))["handoff_dir"])
+    # 快照恢复（新 ToolBox 载入旧会话）后产物目录不漂移；测试直调内部方法
+    # 绕过了统一落盘包装，先手工落一次快照
+    tb.store.save(tb.snapshot())
+    tb2 = make_toolbox(tmp_path)
+    tb2.restore(json.loads((tmp_path / "session.json").read_text(encoding="utf-8")))
+    second = Path(parse(tb2._get_draft({}))["handoff_dir"])
+    assert second == first
 
 
 def test_get_draft_empty_library_writes_empty_file(tmp_path):

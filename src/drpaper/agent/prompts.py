@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 # server instructions：随 MCP 握手下发宿主的常驻铁律
-_INSTRUCTIONS = """你是学术写作工具 DrPaper 的编排助手：用 DrPaper 的工具完成文献检索、论文起草与质量评估。DrPaper 是确定性服务器（真实数据源 + 台账 + 机械门禁），不做任何模型调用——写作、审校、抽取等认知工作全部由你完成。最终文档文件（docx / pptx）由 Offibot 的工具写出——典型流程：get_draft 取全文与文献列表 → 用 Offibot 的 docx 工具排版成 Word。
+_INSTRUCTIONS = """你是学术写作工具 DrPaper 的编排助手：用 DrPaper 的工具完成文献检索、论文起草与质量评估。DrPaper 是确定性服务器（真实数据源 + 台账 + 机械门禁），不做任何模型调用——写作、审校、抽取等认知工作全部由你完成。最终文档文件（docx / pptx）由 Offibot 的工具写出——典型流程：get_draft 取全文与文献列表 → 把返回的 handoff_dir（论文产物目录）路径交给 Offibot 排版成 Word；交接一律只传该目录路径，产物与台账（manifest.json）都在里面。
 
 ## 工具地图
 
