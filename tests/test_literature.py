@@ -121,3 +121,38 @@ def test_search_source_unknown_source_returns_empty():
 
 def test_search_all_still_covers_tiers():
     assert {p.uid for p in _agg().search("query", 10)} == {"10.1111/aaa", "beta:1"}
+
+
+# ---- GB/T 7714 引用行（对齐知网导出风格） ----
+
+def test_reference_line_journal_uses_jol_and_doi():
+    p = paper(
+        uid="10.12178/1001-0548.2025187",
+        title="大语言模型检索增强生成算法综述",
+        authors=["刘国东", "谢静曦", "刘斌然", "李四"],
+        venue="计算机应用",
+        year=2026,
+    )
+    line = p.reference_line(1)
+    assert line.startswith(
+        "[1] 刘国东, 谢静曦, 刘斌然, 等. 大语言模型检索增强生成算法综述[J/OL]. 计算机应用, 2026["
+    )
+    assert "]. https://doi.org/10.12178/1001-0548.2025187." in line
+
+
+def test_reference_line_web_resource_uses_ebol():
+    p = paper(uid="arxiv:1", authors=["Zhixiao Shen", "Jian-Fei Yu"])
+    line = p.reference_line(2)
+    assert line.startswith("[2] SHEN Z, YU J-F. A Study of Retrieval Augmented Generation[EB/OL]. (2024)[")
+    assert line.endswith("https://example.org/arxiv:1.")
+
+
+def test_reference_line_latin_authors_use_et_al():
+    p = paper(authors=["Ada Lovelace", "Bob Dennis", "Carol Fen", "Dan One"])
+    assert p.reference_line(1).startswith("[1] LOVELACE A, DENNIS B, FEN C, et al. ")
+
+
+def test_reference_line_no_authors_still_well_formed():
+    p = paper(authors=[""])
+    line = p.reference_line(3)
+    assert line.startswith("[3] A Study of Retrieval Augmented Generation[EB/OL].")

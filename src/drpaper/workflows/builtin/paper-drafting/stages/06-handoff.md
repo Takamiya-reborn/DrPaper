@@ -12,7 +12,7 @@ entry_tools: get_draft, make_ppt_outline
 - finish_draft 已通过后才调用 get_draft（引用校验不过会被阻止，先修正再取稿）
 - 需要生成 Word 时：get_draft 取全文与文献列表，交给 Offibot 的 docx 工具按用户的排版要求成文（正文、参考文献列表一并排入）
 - 需要答辩/汇报 PPT 时：调用 make_ppt_outline 生成 ppt_outline.json，交给 Offibot 的 pptx 工具制作幻灯片
-- 向用户报告：全文已交付；references.json、eval.json、ppt_outline.json 等落盘文件位置（工作区 .output/ 下）
+- 向用户报告：全文已交付；references.json、eval.json、ppt_outline.json 等落盘文件位置（工作区 .output/<题名>/ 下，会话状态 session.json 在 .output/ 根目录）
 
 ## 可用工具
 

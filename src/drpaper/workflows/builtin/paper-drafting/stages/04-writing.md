@@ -14,6 +14,7 @@ entry_tools: submit_section
 - 返回 warning 时跟进处理（如引用编号超出文献库范围，先补检索或改引）
 - 全部节写完且总字数达到目标前，禁止 finish_draft
 - 修改已有草稿：整节改动重新 submit_section 覆盖对应节；大改动重新 begin_draft 并重新走提纲确认
+- 写作中新检索入库的文献未验真会重新锁门：重新 verify_references(report→confirm) 后才能继续 submit_section
 
 ## 可用工具
 

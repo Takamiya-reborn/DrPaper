@@ -24,6 +24,12 @@ def setup_draft(tb, sections=(("1 引言", 300), ("2 方法", 300))):
     assert parse(tb._confirm_outline({"user_approved": True}))["status"] == "ok"
 
 
+def verify_refs(tb):
+    """走完文献验真流程（report → 用户确认），解锁 submit_section。"""
+    parse(tb._verify_references({"action": "report"}))
+    parse(tb._verify_references({"action": "confirm", "user_approved": True}))
+
+
 # ---- 检索与登记 ----
 
 
@@ -56,6 +62,12 @@ def test_confirm_requires_explicit_user_approval(tmp_path):
     assert "error" in parse(tb._confirm_outline({}))
     assert "error" in parse(tb._confirm_outline({"user_approved": False}))
     assert parse(tb._confirm_outline({"user_approved": True}))["status"] == "ok"
+
+
+def verify_refs(tb):
+    """走完文献验真流程（report → 用户确认），解锁 submit_section。"""
+    parse(tb._verify_references({"action": "report"}))
+    parse(tb._verify_references({"action": "confirm", "user_approved": True}))
 
 
 def test_submit_before_confirmation_rejected(tmp_path):
@@ -119,6 +131,7 @@ def test_finish_blocks_unquantified_intensifier(tmp_path):
     setup_draft(tb, (("1 引言", 0),))
     tb._set_target_chars({"target_chars": 500})  # 绕过总字数门禁，聚焦断言门禁
     tb.draft.references.append(paper())
+    verify_refs(tb)
     tb._submit_section({"name": "1 引言", "content": "本文方法的准确率显著提升，性能大幅改善。" + "相关研究综述见文献[1]。" + "字" * 450})
     result = parse(tb._finish_draft({}))
     assert result["status"] == "unquantified_claims"
@@ -139,6 +152,7 @@ def test_finish_passes_with_quantified_content(tmp_path):
     setup_draft(tb, (("1 引言", 0),))
     tb._set_target_chars({"target_chars": 500})
     tb.draft.references.append(paper())
+    verify_refs(tb)
     content = "相比基线方法，本文方法的准确率提升了 3.2%[1]。" + "该方法在多个公开数据集上进行了系统验证。" * 30
     tb._submit_section({"name": "1 引言", "content": content})
     result = parse(tb._finish_draft({}))
@@ -152,12 +166,14 @@ def test_get_draft_returns_markdown_and_references(tmp_path):
     tb = make_toolbox(tmp_path)
     setup_draft(tb, (("1 引言", 0),))
     tb.draft.references.append(paper())
+    verify_refs(tb)
     tb._submit_section({"name": "1 引言", "content": "引言正文，引用文献[1]。"})
     result = parse(tb._get_draft({}))
     assert result["status"] == "ok"
     assert "引言正文" in result["markdown"]
     assert result["references"][0]["index"] == 1
-    assert (tmp_path / "references.json").exists()
+    paper_dir = tmp_path / "检索增强生成缓解大模型幻觉研究"
+    assert (paper_dir / "references.json").exists()
 
 
 def test_get_draft_empty_library_writes_empty_file(tmp_path):
@@ -274,6 +290,7 @@ def test_review_draft_returns_pack(tmp_path):
     tb = make_toolbox(tmp_path, papers=[paper()])
     tb._search_literature({"query": "rag"})  # 登记文献库
     setup_draft(tb, (("1 引言", 0),))
+    verify_refs(tb)
     tb._submit_section({"name": "1 引言", "content": "引言正文，引用文献[1]。"})
     result = parse(tb._review_draft({"focus": "论证"}))
     assert result["status"] == "ok"
@@ -358,6 +375,17 @@ def test_clear_cache_output_removes_artifacts_and_resets_session(tmp_path):
     assert len(tb.draft.references) == 0
 
 
+def test_clear_cache_via_handler_leaves_no_snapshot(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb)
+    handler = tb.handlers()["clear_cache"]
+
+    parse(handler({"scope": "output"}))
+
+    # 走包装层的完整链路：clear_cache 不触发统一落盘，产物目录保持为空
+    assert not (tmp_path / "session.json").exists()
+
+
 def test_clear_cache_all_clears_both(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -372,3 +400,75 @@ def test_clear_cache_all_clears_both(tmp_path):
     assert not workspace.exists()
     assert not (tmp_path / "references.json").exists()
     assert tb.draft.title == ""
+
+
+# ---- 文献验真门禁 ----
+
+
+def test_verify_report_lists_access_path_and_how(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper(uid="10.1234/abc", venue="计算机学报"))
+    result = parse(tb._verify_references({"action": "report"}))
+    assert result["status"] == "pending_user_verification"
+    entry = result["entries"][0]
+    assert entry["access_path"] == "https://doi.org/10.1234/abc"
+    assert "DOI 核验" in entry["verify_how"]
+    assert entry["verified"] is False
+
+
+def test_verify_confirm_requires_report_and_user_approval(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper())
+    # 未下发清单直接 confirm：拒绝
+    r = parse(tb._verify_references({"action": "confirm", "user_approved": True}))
+    assert "error" in r
+    parse(tb._verify_references({"action": "report"}))
+    # user_approved 未置 true：拒绝（模型不得代用户确认）
+    assert "error" in parse(tb._verify_references({"action": "confirm"}))
+    assert "error" in parse(tb._verify_references({"action": "confirm", "user_approved": False}))
+    assert parse(tb._verify_references({"action": "confirm", "user_approved": True}))["status"] == "ok"
+
+
+def test_submit_section_blocked_until_verified(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 300),))
+    tb.draft.references.append(paper())
+    r = parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))
+    assert "error" in r and "文献验真未完成" in r["error"]
+    verify_refs(tb)
+    assert parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))["status"] == "ok"
+
+
+def test_new_paper_after_verify_relocks_gate(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 300),))
+    tb.draft.references.append(paper())
+    verify_refs(tb)
+    # 验真后新文献入库：未重新验真，门禁重新锁上
+    tb.draft.add_papers([paper(uid="arxiv:2", title="Newer Paper")])
+    r = parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))
+    assert "error" in r
+    # report 覆盖新库后 confirm 才放行
+    assert "error" in parse(tb._verify_references({"action": "confirm", "user_approved": True}))
+    verify_refs(tb)
+    assert parse(tb._submit_section({"name": "1 引言", "content": "字" * 300}))["status"] == "ok"
+
+
+def test_verify_state_survives_snapshot_roundtrip(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper())
+    verify_refs(tb)
+    tb2 = make_toolbox(tmp_path / "other")
+    tb2.restore(tb.snapshot())
+    assert tb2._verified_uids == {"arxiv:1"}
+    assert tb2._verify_reported == {"arxiv:1"}
+    assert parse(tb2._submit_section({"name": "1 引言", "content": "正文"}))["status"] == "ok"
+
+
+def test_verify_empty_action_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    assert "error" in parse(tb._verify_references({}))
+    assert "error" in parse(tb._verify_references({"action": "check"}))

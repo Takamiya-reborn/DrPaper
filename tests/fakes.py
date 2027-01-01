@@ -30,15 +30,17 @@ def paper(
     abstract: str = "We study retrieval augmented generation for question answering.",
     year: int = 2024,
     authors: list[str] | None = None,
+    venue: str = "",
 ) -> Paper:
     """构造一篇测试论文。"""
     return Paper(
         uid=uid,
         title=title,
-        authors=authors or ["Alice", "Bob"],
+        authors=authors if authors is not None else ["Alice", "Bob"],
         year=year,
         abstract=abstract,
         url=f"https://example.org/{uid}",
+        venue=venue,
     )
 
 

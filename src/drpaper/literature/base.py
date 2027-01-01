@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Protocol
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_DOI = re.compile(r"^10\.\d{4,9}/\S+$")
 
 
 def normalize_ws(text: str) -> str:
@@ -15,6 +20,28 @@ def normalize_ws(text: str) -> str:
 def clean_authors(names: Iterable[str]) -> list[str]:
     """去除空作者名并 strip。"""
     return [name.strip() for name in names if name and name.strip()]
+
+
+def _latin_name(name: str) -> str:
+    """西文姓名转 GB/T 7714 著录（姓全大写 + 名首字母）：
+    'Zhixiao Shen' → 'SHEN Z'，连字符名 'Jian-Fei Yu' → 'YU J-F'。"""
+    tokens = [t for t in re.split(r"[\s.\-]+", name.strip()) if t]
+    if len(tokens) <= 1:
+        return name.upper()
+    initials = "-".join(t[0].upper() for t in tokens[:-1])
+    return f"{tokens[-1].upper()} {initials}"
+
+
+def _gb_authors(names: Iterable[str]) -> str:
+    """GB/T 7714 作者著录：≤3 位全列，>3 位取前 3 位加 '等'/'et al'。"""
+    clean = [n.strip() for n in names if n and n.strip()]
+    if not clean:
+        return ""
+    western = all(not _CJK.search(n) for n in clean)
+    shown = [_latin_name(n) for n in clean[:3]] if western else clean[:3]
+    if len(clean) <= 3:
+        return ", ".join(shown)
+    return ", ".join(shown) + (", et al" if western else ", 等")
 
 
 @dataclass(frozen=True)
@@ -33,10 +60,41 @@ class Paper:
     origin: str = ""  # "user" = 用户外接文献库，空串 = 在线检索源
 
     def reference_line(self, index: int) -> str:
-        """生成 GB/T 7714 风格的参考文献条目。"""
-        authors = ", ".join(self.authors[:3]) + (" et al." if len(self.authors) > 3 else "")
-        year = f" ({self.year})." if self.year > 0 else "."
-        return f"[{index}] {authors}. {self.title}[EB/OL]. {year} {self.url}"
+        """生成 GB/T 7714-2015 顺序编码制条目（对齐知网导出风格）。
+
+        有刊名按网络首发式著录 [J/OL]（本服务器无卷期页数据，依标准可省）；
+        无刊名作纯联机资源 [EB/OL]。获取路径 DOI 优先，联机条目附当天 [引用日期]。
+        """
+        authors = _gb_authors(self.authors)
+        head = f"[{index}] " + (f"{authors}. " if authors else "")
+        cited = f"[{date.today():%Y-%m-%d}]"
+        path = self.access_path()
+        if self.venue:
+            meta = f"{self.venue}, {self.year}" if self.year > 0 else self.venue
+            return f"{head}{self.title}[J/OL]. {meta}{cited}. {path}."
+        if self.year > 0:
+            return f"{head}{self.title}[EB/OL]. ({self.year}){cited}. {path}."
+        return f"{head}{self.title}[EB/OL]. {cited}. {path}."
+
+    def access_path(self) -> str:
+        """获取路径：DOI 形态的 uid 优先，否则退回检索源给的 url。"""
+        if _DOI.match(self.uid):
+            return f"https://doi.org/{self.uid}"
+        return self.url
+
+    def verify_hint(self) -> str:
+        """验真方式：告诉用户如何逐条核验这条文献并获取原文。"""
+        if _DOI.match(self.uid):
+            return (
+                f"DOI 核验：打开 https://doi.org/{self.uid}，应跳转到出版方页面，"
+                "核对题名、作者、年份一致后下载原文"
+            )
+        if self.url:
+            return (
+                f"链接核验：打开 {self.url} 核对题名、作者、年份一致后下载原文；"
+                "链接失效时按题名在知网等平台人工检索"
+            )
+        return f"人工核验：按题名「{self.title}」与作者在知网/Google Scholar 检索原文"
 
 
 class SearchProvider(Protocol):

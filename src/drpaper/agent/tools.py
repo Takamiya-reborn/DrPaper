@@ -28,7 +28,9 @@ from drpaper.agent.schemas import (
     HINT_TOO_SHORT,
     HINT_TOTAL_SHORT,
     HINT_UNQUANTIFIED,
+    HINT_UNVERIFIED,
     HINT_NEEDS_EXTRACTION,
+    HINT_VERIFY_REPORT,
 )
 from drpaper.agent.session import SessionStore
 from drpaper.agent.todo import TodoList
@@ -90,12 +92,15 @@ class ToolBox:
     baseline: dict[str, float] = field(default_factory=load_baseline)
     _issued_cells: list[str] = field(default_factory=list)
     _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section
+    _verified_uids: set[str] = field(default_factory=set)  # 用户已验真的文献：原文已核对
+    _verify_reported: set[str] = field(default_factory=set)  # 最近一次验真清单覆盖的文献
     workspace_dir: str = ""  # 运行工作区（.drpaper/）：clear_cache 的 runtime 清理对象
 
     def handlers(self) -> dict[str, Any]:
         """工具名 → 处理函数，供 MCP 层执行；统一包裹阶段文档注入与落盘。"""
         raw: dict[str, Any] = {
             "search_literature": self._search_literature,
+            "verify_references": self._verify_references,
             "set_target_chars": self._set_target_chars,
             "estimate_metric": self._estimate_metric,
             "begin_draft": self._begin_draft,
@@ -131,8 +136,9 @@ class ToolBox:
                 self.store.save(self.snapshot())
             return result
 
-        # get_session_state / read_todo 是纯读：不触发落盘，但保留统一签名
-        return persisting if name not in ("get_session_state", "read_todo") else wrapped
+        # get_session_state / read_todo 是纯读；clear_cache 自管磁盘（删的产物目录
+        # 含会话快照本身，落盘会把空快照当场写回），均不触发统一落盘
+        return persisting if name not in ("get_session_state", "read_todo", "clear_cache") else wrapped
 
     def _with_notices(self, name: str, fn: Any) -> Any:
         """调用后把当前阶段的流程文档附在结果尾部（WorkflowManager 去重）；
@@ -198,6 +204,58 @@ class ToolBox:
         if source != "all":
             extra["source"] = source
         return _result(query=plans[0], results=results, **extra)
+
+    def _verify_references(self, args: dict[str, Any]) -> str:
+        """文献验真：report 逐条下发获取路径与验真方式；confirm 记录用户已备齐原文。
+
+        submit_section 的硬门禁：文献库全部经用户验真才能动笔；验真后新入库
+        的文献会重新卡住门禁，防止检索结果未经用户核实就混进正文。
+        """
+        action = str(args.get("action", "")).strip()
+        if action == "report":
+            if not self.draft.references:
+                return _error("文献库为空，先 search_literature 检索并登记文献")
+            entries = [
+                {
+                    "index": i,
+                    "title": p.title,
+                    "authors": p.authors[:3]
+                    + (["et al."] if len(p.authors) > 3 else []),
+                    "year": p.year,
+                    **({"venue": p.venue} if p.venue else {}),
+                    "access_path": p.access_path(),
+                    "verify_how": p.verify_hint(),
+                    "verified": p.uid in self._verified_uids,
+                }
+                for i, p in enumerate(self.draft.references, start=1)
+            ]
+            self._verify_reported = {p.uid for p in self.draft.references}
+            return _result(
+                status="pending_user_verification",
+                entries=entries,
+                hint=HINT_VERIFY_REPORT,
+            )
+        if action == "confirm":
+            if not self.draft.references:
+                return _error("文献库为空，无需验真")
+            unreported = [p.uid for p in self.draft.references if p.uid not in self._verify_reported]
+            if unreported:
+                return _error(
+                    f"验真清单未覆盖全部文献（{len(unreported)} 条不在上次下发的清单里，"
+                    "可能是验真后有新文献入库）：先重新 report 再请用户核对"
+                )
+            if args.get("user_approved") is not True:
+                return _error(
+                    "user_approved 未置为 true：用户尚未确认已下载并核对原文，禁止自行确认；"
+                    "请把验真清单逐条展示给用户并等待回复"
+                )
+            self._verified_uids = {p.uid for p in self.draft.references}
+            return _result(
+                status="ok",
+                verified=len(self._verified_uids),
+                note="文献验真完成，可以 submit_section",
+            )
+        return _error(f"action 须为 report / confirm，收到：{action or '(空)'}")
 
     # ---- 目标字数 ----
 
@@ -391,16 +449,31 @@ class ToolBox:
                 f"{confirmed}，已完成 {done}/{len(self.draft.sections)} 节。大纲：\n{outline}"
             )
         if self.draft.references:
+            verified = sum(1 for p in self.draft.references if p.uid in self._verified_uids)
+            total = len(self.draft.references)
             lines = "\n".join(
                 f"[{i}] {p.title}"
                 for i, p in enumerate(self.draft.references, start=1)
             )
-            parts.append(f"文献库编号对照（引用编号以此为准）：\n{lines}")
+            parts.append(
+                f"文献库编号对照（引用编号以此为准，"
+                f"验真 {'已完成' if verified == total else f'{verified}/{total}'}）：\n{lines}"
+            )
         return "\n\n".join(parts)
 
     def _submit_section(self, args: dict[str, Any]) -> str:
         if not self._outline_confirmed:
             return _error("提纲未经用户确认，禁止提交正文", hint=HINT_NOT_CONFIRMED)
+        unverified = [
+            i for i, p in enumerate(self.draft.references, start=1)
+            if p.uid not in self._verified_uids
+        ]
+        if unverified:
+            return _error(
+                f"文献验真未完成：编号 {'、'.join(map(str, unverified))} 的文献，"
+                "用户尚未确认已下载并核对原文，禁止提交正文",
+                hint=HINT_UNVERIFIED,
+            )
         name = str(args.get("name", "")).strip()
         content = str(args.get("content", "")).strip()
         if not content:
@@ -508,6 +581,12 @@ class ToolBox:
             )
         return _result(**fields)
 
+    def _paper_dir(self) -> Path:
+        """论文产物子目录：.output/<题名>/（eval、references、PPT 大纲统一落这里）。"""
+        return Path(self.output_dir) / sanitize_filename(
+            self.draft.title or "未命名论文"
+        )
+
     def _evaluate_draft(self, _args: dict[str, Any]) -> str:
         """运行确定性标准任务集，落盘 eval.json 并返回总分与逐任务 delta。
 
@@ -518,10 +597,7 @@ class ToolBox:
         scorecard = run_evaluation(
             self.draft, self._issued_cells, self.eval_config, self.baseline
         )
-        out_dir = Path(self.output_dir) / sanitize_filename(
-            self.draft.title or "未命名论文"
-        )
-        path = scorecard.save(out_dir / "eval.json")
+        path = scorecard.save(self._paper_dir() / "eval.json")
         data = scorecard.to_dict()
         data["path"] = str(path)
         data["language_rubric"] = LANGUAGE_RUBRIC
@@ -536,7 +612,7 @@ class ToolBox:
         宿主取全文后交给文档工具（Offibot 的 docx/pptx 工具）排版成交付文件。
         """
         self.draft.build_markdown()
-        refs_path = self.draft.save_references(Path(self.output_dir))
+        refs_path = self.draft.save_references(self._paper_dir())
         references = [
             {"index": i, "line": line}
             for i, line in enumerate(self.draft.reference_lines(), start=1)
@@ -561,8 +637,7 @@ class ToolBox:
                 "outline 必须是大纲对象（含 slides 数组，每页 title/key_points/"
                 "evidence/speaker_notes），内容基于论文自身信息，禁止补造数字"
             )
-        name = sanitize_filename(self.draft.title or "未命名论文")
-        out_dir = Path(self.output_dir) / name
+        out_dir = self._paper_dir()
         try:
             ppt_json, ppt_markdown = export_ppt_outline(outline, out_dir)
         except ValueError as exc:
@@ -598,6 +673,8 @@ class ToolBox:
         self.metrics = MetricStore()
         self._issued_cells = []
         self._outline_confirmed = False
+        self._verified_uids = set()
+        self._verify_reported = set()
         self.target_chars = 5000
         self.workflows.reset()
         self.skills.reset()
@@ -693,6 +770,8 @@ class ToolBox:
             "outline_confirmed": self._outline_confirmed,
             "draft": self.draft.dump_state(),
             "issued_cells": self._issued_cells,
+            "verified_uids": sorted(self._verified_uids),
+            "verify_reported": sorted(self._verify_reported),
         }
 
     def restore(self, state: dict[str, Any]) -> None:
@@ -708,6 +787,10 @@ class ToolBox:
             self.draft.load_state(draft_state)
         if isinstance(state.get("issued_cells"), list):
             self._issued_cells = state["issued_cells"]
+        if isinstance(state.get("verified_uids"), list):
+            self._verified_uids = {u for u in state["verified_uids"] if isinstance(u, str)}
+        if isinstance(state.get("verify_reported"), list):
+            self._verify_reported = {u for u in state["verify_reported"] if isinstance(u, str)}
 
     def _progress(self) -> str:
         missing = self.draft.missing_sections()

@@ -57,6 +57,32 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "verify_references",
+            "description": "文献验真（防文献误报与学术不端的硬性安全线）：report 逐条返回文献的获取路径与验真方式，"
+            "必须完整展示给用户，由用户逐条核验并下载原文备齐；"
+            "confirm 在用户明确表态原文已备齐后记录验真完成，解锁 submit_section。"
+            "所有入库文献未验真前禁止提交正文；验真后新入库的文献须重新验真。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["report", "confirm"],
+                        "description": "report=生成验真清单（每条含获取路径与核验方法）；"
+                        "confirm=用户已备齐原文，记录验真完成",
+                    },
+                    "user_approved": {
+                        "type": "boolean",
+                        "description": "confirm 时必填：仅当用户明确回复原文已备齐且核验一致时置 true",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "set_target_chars",
             "description": "设置全文目标字数，影响大纲预算校验与 finish_draft 的总字数门禁。"
             "用户对全文篇幅提出要求时调用，如「正文 8000 字左右」「写篇 1.5 万字的」"
@@ -329,7 +355,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_draft",
-            "description": "读取当前论文全文（Markdown，含 [n] 引用标记）与文献编号列表，并把 references.json 落盘到输出目录。"
+            "description": "读取当前论文全文（Markdown，含 [n] 引用标记）与文献编号列表，并把 references.json 落盘到 .output/<题名>/ 子目录。"
             "finish_draft 通过后调用：把返回的全文与文献列表交给文档工具（如 Offibot 的 docx 工具）排版成 Word，"
             "或直接展示给用户。各节尚未写完时返回当前进度。",
             "parameters": {"type": "object", "properties": {}},
@@ -416,6 +442,21 @@ HINT_OUTLINE_PENDING = (
 HINT_NOT_CONFIRMED = (
     "提纲尚未经用户确认。若用户已表示同意，先调用 confirm_outline 解锁写作；"
     "否则先向用户展示提纲并等待确认，禁止继续写作。"
+)
+
+# 验真清单已生成，等待用户逐条核对原文（防文献误报与学术不端的硬性安全线）
+HINT_VERIFY_REPORT = (
+    "验真清单已生成：把每条文献的获取路径与验真方式完整展示给用户，"
+    "由用户逐条打开链接核对题名/作者/年份并下载原文备齐，禁止代用户核对或跳过任何一条。"
+    "用户回复已备齐后调用 verify_references(action='confirm', user_approved=true)；"
+    "清单未展示给用户前禁止 confirm。"
+)
+
+# 文献未经用户验真就提交正文
+HINT_UNVERIFIED = (
+    "文献验真未完成：先调用 verify_references(action='report') 生成清单并完整展示给用户，"
+    "用户逐条核验并下载原文后 confirm 解锁写作。这是防文献误报与学术不端的硬性安全线，"
+    "禁止绕过或代用户确认。"
 )
 
 # 各节未提交齐全
