@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from drpaper.literature.authority import authority_score
-from drpaper.literature.base import Paper
+from drpaper.literature.base import Paper, SourceThrottled
 from drpaper.literature.sources_config import SourceConfig, load_sources_config
 
 # 注册表：源名 → 提供者构造函数（接收源配置）；新增数据源在此登记
@@ -59,10 +59,14 @@ class LiteratureAggregator:
         self.warnings = warnings or []  # 本地文献库加载警告，启动时向用户展示
         # 会话配额账本：源名 → 已调用次数
         self._calls: dict[str, int] = {}
+        # 最近一次检索被软限流的源名（每次公开检索入口重置）；空结果 +
+        # 非空限流名单 = "被限流"，与"无命中"（空结果 + 限流名单为空）区分
+        self.last_throttled: list[str] = []
 
     def search(self, query: str, max_results: int) -> list[Paper]:
         """分层检索：逐层调用源并去重合并，达标即止，用户文献前置后按权威分截断。"""
         pool: dict[tuple[str, str], _Entry] = {}
+        self.last_throttled = []
         self._search_tiered(query, self._providers, max_results, pool)
         return self._rank(pool)
 
@@ -72,6 +76,7 @@ class LiteratureAggregator:
         源名未知或未启用时返回空列表（调用方据此向模型提示）。
         """
         pool: dict[tuple[str, str], _Entry] = {}
+        self.last_throttled = []
         self._search_tiered(query, self._providers_for(source), max_results, pool)
         return self._rank(pool)
 
@@ -83,6 +88,7 @@ class LiteratureAggregator:
         配额——前面的计划足够时变体不产生额外调用，不够时由变体补足。
         """
         pool: dict[tuple[str, str], _Entry] = {}
+        self.last_throttled = []
         for plan in plans:
             if len(pool) >= max_results:
                 break
@@ -151,6 +157,11 @@ class LiteratureAggregator:
                 continue  # 该源本会话预算用尽
             try:
                 papers = provider.search(query, min(config.max_results, target))
+            except SourceThrottled:
+                # 软限流不是源故障：记入限流名单供工具层区分"无命中"并退避重试
+                if config.name not in self.last_throttled:
+                    self.last_throttled.append(config.name)
+                continue
             except Exception:
                 continue  # 单源故障降级跳过，不影响整体检索
             self._calls[config.name] = self._calls.get(config.name, 0) + 1

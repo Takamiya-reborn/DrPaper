@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from drpaper.literature.base import SourceThrottled
 from tests.fakes import make_toolbox, paper
 
 
@@ -51,6 +52,69 @@ def test_search_without_register_keeps_library_empty(tmp_path):
 def test_search_empty_query_rejected(tmp_path):
     tb = make_toolbox(tmp_path)
     assert "error" in parse(tb._search_literature({"query": ""}))
+
+
+class ThrottleOnceProvider:
+    """首次检索抛软限流、重试即恢复的检索源（验证工具层退避重试路径）。"""
+
+    name = "flaky"
+
+    def __init__(self, papers) -> None:
+        self.papers = papers
+        self.calls = 0
+
+    def search(self, query, max_results):
+        self.calls += 1
+        if self.calls == 1:
+            self.last_throttled = [self.name]
+            raise SourceThrottled(self.name)
+        self.last_throttled = []
+        return self.papers[:max_results]
+
+
+class PartialThrottleProvider:
+    """返回结果但带限流名单的检索源（验证部分源限流的 warning 路径）。"""
+
+    name = "partial"
+
+    def __init__(self, papers) -> None:
+        self.papers = papers
+
+    def search(self, query, max_results):
+        self.last_throttled = ["fake"]
+        return self.papers[:max_results]
+
+
+def test_search_throttled_reports_marker_not_silent_empty(tmp_path, monkeypatch):
+    # 空结果 + 限流名单：服务端退避重试一次，仍限流则回传限流标记与等待时长
+    monkeypatch.setattr("drpaper.agent.tools.time.sleep", lambda s: None)
+    tb = make_toolbox(tmp_path)
+    tb.provider.throttled = True
+    result = parse(tb._search_literature({"query": "rag"}))
+    assert result["results"] == []
+    assert result["throttled"] is True
+    assert result["throttled_sources"] == ["fake"]
+    assert result["retry_after_seconds"] == 180
+    assert "hint" in result
+
+
+def test_search_throttled_recovers_on_server_retry(tmp_path, monkeypatch):
+    # 首次限流、重试恢复：模型看到的是正常结果，无需自己处理限流
+    monkeypatch.setattr("drpaper.agent.tools.time.sleep", lambda s: None)
+    tb = make_toolbox(tmp_path, provider=ThrottleOnceProvider([paper()]))
+    result = parse(tb._search_literature({"query": "rag"}))
+    assert result["results"] and "throttled" not in result
+    assert tb.provider.calls == 2
+
+
+def test_search_partial_throttle_keeps_results_with_warning(tmp_path):
+    # 有结果但部分源被限流：结果照常返回，附 warning 让模型判断是否补检
+    tb = make_toolbox(tmp_path, provider=PartialThrottleProvider([paper()]))
+    result = parse(tb._search_literature({"query": "rag"}))
+    assert result["results"]
+    assert "限流" in result["warning"]
+    assert result["throttled_sources"] == ["fake"]
+    assert "throttled" not in result
 
 
 # ---- 提纲确认门禁 ----
@@ -216,6 +280,28 @@ def test_reset_session_clears_state(tmp_path):
     assert tb.draft.title == "" and tb.draft.references == []
     assert tb.todo.steps == [] and tb._issued_cells == []
     assert tb._outline_confirmed is False and tb.target_chars == 5000
+
+
+def test_verify_report_includes_reference_profile(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper())
+    result = parse(tb._verify_references({"action": "report"}))
+    profile = result["profile"]
+    assert profile["total"] == 1
+    assert profile["types"]["preprint"] == 1  # fakes.paper 默认 arxiv uid
+    assert "预印本" in " ".join(profile["warnings"])
+
+
+def test_review_draft_includes_reference_profile(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    setup_draft(tb, (("1 引言", 0),))
+    tb.draft.references.append(paper())
+    verify_refs(tb)
+    tb._submit_section({"name": "1 引言", "content": "正文，引用[1]。"})
+    result = parse(tb._review_draft({}))
+    assert result["reference_profile"]["total"] == 1
+    assert result["reference_profile"]["section_citations"]["1 引言"] == [1]
 
 
 def test_get_session_state_reports_authoritative_state(tmp_path):

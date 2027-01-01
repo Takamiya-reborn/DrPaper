@@ -12,6 +12,19 @@ _CJK = re.compile(r"[\u4e00-\u9fff]")
 _DOI = re.compile(r"^10\.\d{4,9}/\S+$")
 
 
+class SourceThrottled(Exception):
+    """检索源软限流/反爬拦截：HTTP 层正常但载荷不是合法检索结果。
+
+    与"无命中"是两回事：无命中是合法载荷（total=0、rows=[]），限流是
+    异常载荷（succee=False、字段缺失、WAF 页面等）。上游必须区分——
+    空结果不加限流标记会被模型误读为"该查询无文献"。
+    """
+
+    def __init__(self, source: str, detail: str = "") -> None:
+        self.source = source
+        super().__init__(detail or f"source {source} throttled or blocked")
+
+
 def normalize_ws(text: str) -> str:
     """连续空白折叠为单个空格（API 返回的标题/摘要常有换行污染）。"""
     return " ".join(text.split())

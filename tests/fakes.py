@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from drpaper.agent.session import SessionStore
 from drpaper.agent.tools import ToolBox
-from drpaper.literature.base import Paper, SearchProvider
+from drpaper.literature.base import Paper, SearchProvider, SourceThrottled
 from drpaper.paper.draft import Draft
 from drpaper.skills.manager import SkillManager
 from drpaper.workflows import WorkflowManager
@@ -19,8 +19,13 @@ class FakeProvider:
     name: str = "fake"
     papers: list[Paper] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    throttled: bool = False  # True = 检索时抛 SourceThrottled（软限流场景）
 
     def search(self, query: str, max_results: int) -> list[Paper]:
+        if self.throttled:
+            self.last_throttled = [self.name]
+            raise SourceThrottled(self.name)
+        self.last_throttled = []
         return list(self.papers)[:max_results]
 
 
@@ -31,6 +36,7 @@ def paper(
     year: int = 2024,
     authors: list[str] | None = None,
     venue: str = "",
+    citations: int = 0,
 ) -> Paper:
     """构造一篇测试论文。"""
     return Paper(
@@ -41,13 +47,19 @@ def paper(
         abstract=abstract,
         url=f"https://example.org/{uid}",
         venue=venue,
+        citations=citations,
     )
 
 
-def make_toolbox(tmp_path, papers: list[Paper] | None = None, workspace_dir: str = "") -> ToolBox:
+def make_toolbox(
+    tmp_path,
+    papers: list[Paper] | None = None,
+    workspace_dir: str = "",
+    provider: SearchProvider | None = None,
+) -> ToolBox:
     """离线 ToolBox：假检索源 + tmp_path 会话落盘（workspace_dir 供 clear_cache 测试）。"""
     return ToolBox(
-        provider=FakeProvider(papers=papers or []),
+        provider=provider if provider is not None else FakeProvider(papers=papers or []),
         draft=Draft(),
         output_dir=str(tmp_path),
         workspace_dir=workspace_dir,

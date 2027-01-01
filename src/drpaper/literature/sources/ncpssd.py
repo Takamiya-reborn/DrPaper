@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from drpaper.literature.base import Paper, clean_authors, normalize_ws
+from drpaper.literature.base import Paper, SourceThrottled, clean_authors, normalize_ws
 from drpaper.literature.sources.http import post_form
 
 # NCPSSD 站内检索端点（前端页面同款，POST 表单返回 JSON）
@@ -46,20 +47,42 @@ class NcpssdProvider:
         expr = _build_expr(query)
         if not expr:
             return []
-        data = post_form(
-            _API_URL,
-            data={
-                "search": expr,
-                "pageNum": "1",
-                "pageSize": str(max_results),
-                "sort": "",
-                "sType": "0",
-                "ajaxKeys": "",
-            },
-            headers={"Referer": _REFERER, "X-Requested-With": "XMLHttpRequest"},
-        )
-        rows = (data.get("data") or {}).get("rows") or []
-        return [_to_paper(row) for row in rows]
+        try:
+            data = post_form(
+                _API_URL,
+                data={
+                    "search": expr,
+                    "pageNum": "1",
+                    "pageSize": str(max_results),
+                    "sort": "",
+                    "sType": "0",
+                    "ajaxKeys": "",
+                },
+                headers={"Referer": _REFERER, "X-Requested-With": "XMLHttpRequest"},
+            )
+        except ValueError as exc:
+            # 站方反爬拦截常返回非 JSON 页面（WAF/验证页），与限流同性质
+            raise SourceThrottled(self.name, f"non-JSON response: {exc}") from exc
+        return [_to_paper(row) for row in _extract_rows(data, self.name)]
+
+
+def _extract_rows(data: Any, source: str) -> list[Any]:
+    """校验响应形状并取出结果行：软限流的异常载荷与"无命中"在此分流。
+
+    实测正常形状：succee=True、data 是 dict、rows 是列表（无命中时
+    total=0、rows=[]）。succee=False、data 缺失、rows 非列表都属于
+    限流/拦截信号，抛 SourceThrottled 让上层退避重试，而不是伪装成
+    "该查询无文献"的空结果。
+    """
+    if not isinstance(data, dict) or data.get("succee") is False:
+        raise SourceThrottled(source, f"abnormal payload: {str(data)[:120]}")
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        raise SourceThrottled(source, "payload missing data object")
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        raise SourceThrottled(source, "payload missing rows list")
+    return rows
 
 
 def _build_expr(query: str) -> str:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from drpaper.literature.aggregator import LiteratureAggregator
+from drpaper.literature.base import SourceThrottled
 from drpaper.literature.sources import ncpssd
 from drpaper.literature.sources_config import SourceConfig
 from tests.fakes import FakeProvider, paper
@@ -92,6 +93,37 @@ def test_ncpssd_empty_query_returns_empty(monkeypatch):
     assert ncpssd.NcpssdProvider().search('"""', max_results=5) == []
 
 
+def test_ncpssd_genuine_no_hit_returns_empty(monkeypatch):
+    # 真无命中的合法形状：succee=True、total=0、rows=[] —— 不抛限流
+    monkeypatch.setattr(ncpssd, "post_form", lambda *a, **k: {
+        "code": 200, "succee": True, "data": {"total": 0, "rows": []}
+    })
+    assert ncpssd.NcpssdProvider().search("不存在的词", max_results=3) == []
+
+
+def test_ncpssd_soft_throttle_payload_raises(monkeypatch):
+    # 软限流载荷：succee=False / data 缺失 / rows 非列表，都要与"无命中"区分
+    payloads = [
+        {"code": 200, "succee": False, "data": None},
+        {"code": 500, "succee": True, "data": None},
+        {"code": 200, "succee": True, "data": {}},
+        {"code": 200, "succee": True, "data": {"total": None}},
+    ]
+    for payload in payloads:
+        monkeypatch.setattr(ncpssd, "post_form", lambda *a, **k: payload)
+        with pytest.raises(SourceThrottled):
+            ncpssd.NcpssdProvider().search("视觉语言模型", max_results=3)
+
+
+def test_ncpssd_waf_non_json_response_raises(monkeypatch):
+    def boom(*a, **k):
+        raise ValueError("Expecting value: line 1 column 1")
+
+    monkeypatch.setattr(ncpssd, "post_form", boom)
+    with pytest.raises(SourceThrottled):
+        ncpssd.NcpssdProvider().search("视觉语言模型", max_results=3)
+
+
 # ---- 聚合器定向检索 ----
 
 def _agg() -> LiteratureAggregator:
@@ -121,6 +153,24 @@ def test_search_source_unknown_source_returns_empty():
 
 def test_search_all_still_covers_tiers():
     assert {p.uid for p in _agg().search("query", 10)} == {"10.1111/aaa", "beta:1"}
+
+
+def test_aggregator_records_throttled_source():
+    # 软限流源被记入 last_throttled，其余源不受影响；名单随下次检索重置
+    agg = LiteratureAggregator(
+        providers=[
+            (FakeProvider(name="alpha", throttled=True),
+             SourceConfig("alpha", True, 1, 1.0, 10, 9)),
+            (FakeProvider(name="beta", papers=[paper(uid="beta:1", title="Beta Paper")]),
+             SourceConfig("beta", True, 2, 0.8, 10, 9)),
+        ],
+        max_total=10,
+        min_authority_score=0.0,
+    )
+    assert [p.uid for p in agg.search("query", 10)] == ["beta:1"]
+    assert agg.last_throttled == ["alpha"]
+    assert agg.search_source("query", "beta", 10)
+    assert agg.last_throttled == []  # beta 正常，名单重置为空
 
 
 # ---- GB/T 7714 引用行（对齐知网导出风格） ----

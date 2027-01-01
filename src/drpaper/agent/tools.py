@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from drpaper.agent.schemas import (
     HINT_INCOMPLETE,
     HINT_NOT_CONFIRMED,
     HINT_OUTLINE_PENDING,
+    HINT_THROTTLED,
     HINT_TOO_LONG,
     HINT_TOO_SHORT,
     HINT_TOTAL_SHORT,
@@ -40,10 +42,11 @@ from drpaper.eval.config import EvalConfig, load_baseline, load_eval_config
 from drpaper.eval.tasks import HARD_KINDS, LANGUAGE_RUBRIC
 from drpaper.export.manifest import paper_dir_name, record as record_manifest
 from drpaper.export.ppt_outline_writer import export_ppt_outline
-from drpaper.literature.base import SearchProvider
+from drpaper.literature.base import SearchProvider, SourceThrottled
 from drpaper.literature.present import paper_card
 from drpaper.paper.draft import Draft, parse_outline
 from drpaper.paper.markdown_parser import TableNode, extract_citations, parse
+from drpaper.paper.profile import reference_profile
 from drpaper.paper.metrics import (
     MetricStore,
     estimate_graded,
@@ -53,6 +56,11 @@ from drpaper.paper.metrics import (
 from drpaper.paper.wordcount import count_chars
 from drpaper.skills.manager import SkillManager
 from drpaper.workflows import WorkflowManager
+
+# 软限流的空结果处理：服务端短退避后重试一次；仍限流则把限流标记连同
+# retry_after 回传给模型（NCPSSD 等站方限流窗口以分钟计，连发会续期）
+_THROTTLED_RETRY_WAIT_SECONDS = 10
+_THROTTLED_RETRY_AFTER_SECONDS = 180
 
 
 def _result(**fields: Any) -> str:
@@ -177,12 +185,31 @@ class ToolBox:
         known = {p.uid for p in self.draft.references} if register else set()
         multi = getattr(self.provider, "search_multi", None)
         search_source = getattr(self.provider, "search_source", None)
-        if source != "all" and search_source is not None:
-            papers = search_source(plans[0], source, max_results)
-        elif multi and len(plans) > 1:
-            papers = multi(plans, max_results)
-        else:
-            papers = self.provider.search(plans[0], max_results)
+
+        def run() -> list:
+            try:
+                if source != "all" and search_source is not None:
+                    return search_source(plans[0], source, max_results)
+                if multi and len(plans) > 1:
+                    return multi(plans, max_results)
+                return self.provider.search(plans[0], max_results)
+            except SourceThrottled:
+                # 聚合器内部已把限流源记入 last_throttled；裸源直接抛限时
+                # 也收敛为空列表，限流判定交给下面的名单检查
+                return []
+
+        def throttled_sources() -> list[str]:
+            # 聚合器在软限流时记录源名（FakeProvider 等简单源没有该属性）
+            return list(getattr(self.provider, "last_throttled", None) or [])
+
+        papers = run()
+        throttled = throttled_sources()
+        if not papers and throttled:
+            # 空结果 + 限流名单非空 = 被限流而非无命中：服务端短退避后重试一次，
+            # 仍限流则把限流标记回传给模型（配合 retry_after 等待，不再盲目连发）
+            time.sleep(_THROTTLED_RETRY_WAIT_SECONDS)
+            papers = run()
+            throttled = throttled_sources()
         numbers = self.draft.add_papers(papers) if register else None
         results = []
         for paper in papers:
@@ -200,9 +227,23 @@ class ToolBox:
                 record["index"] = numbers[paper.uid]
             results.append(record)
         # 多变体生效时回传实际执行的检索词，让模型知道变体已覆盖，避免重复检索
-        extra = {"queries": plans} if len(plans) > 1 else {}
+        extra: dict[str, Any] = {"queries": plans} if len(plans) > 1 else {}
         if source != "all":
             extra["source"] = source
+        if not papers and throttled:
+            return _result(
+                query=plans[0],
+                results=[],
+                throttled=True,
+                throttled_sources=throttled,
+                retry_after_seconds=_THROTTLED_RETRY_AFTER_SECONDS,
+                hint=HINT_THROTTLED,
+                **extra,
+            )
+        if throttled:
+            # 有结果但部分源被限流：如实告知，模型可判断结果是否需要补检
+            extra["warning"] = f"检索源限流（{'、'.join(throttled)}），结果可能不全"
+            extra["throttled_sources"] = throttled
         return _result(query=plans[0], results=results, **extra)
 
     def _verify_references(self, args: dict[str, Any]) -> str:
@@ -215,6 +256,7 @@ class ToolBox:
         if action == "report":
             if not self.draft.references:
                 return _error("文献库为空，先 search_literature 检索并登记文献")
+            profile = reference_profile(self.draft.references, self.draft.sections)
             entries = [
                 {
                     "index": i,
@@ -233,6 +275,7 @@ class ToolBox:
             return _result(
                 status="pending_user_verification",
                 entries=entries,
+                profile=profile,
                 hint=HINT_VERIFY_REPORT,
             )
         if action == "confirm":
@@ -383,6 +426,15 @@ class ToolBox:
                 {"index": i, "line": line}
                 for i, line in enumerate(self.draft.reference_lines(), start=1)
             ],
+            **(
+                {
+                    "reference_profile": reference_profile(
+                        self.draft.references, self.draft.sections
+                    )
+                }
+                if self.draft.references
+                else {}
+            ),
             review_checklist=checklist or "（未安装 paper-review skill，按结构与论证常识审校）",
             **({"focus": focus} if focus else {}),
             note="逐维度自审后按意见修改：整节改动重新 submit_section 覆盖对应节；"
