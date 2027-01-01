@@ -247,7 +247,7 @@ class ToolBox:
         return _result(query=plans[0], results=results, **extra)
 
     def _verify_references(self, args: dict[str, Any]) -> str:
-        """文献验真：report 逐条下发获取路径与验真方式；confirm 记录用户已备齐原文。
+        """文献验真：report 逐条下发获取路径与验真方式；confirm 记录用户已逐条查看核对。
 
         submit_section 的硬门禁：文献库全部经用户验真才能动笔；验真后新入库
         的文献会重新卡住门禁，防止检索结果未经用户核实就混进正文。

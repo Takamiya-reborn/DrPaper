@@ -13,12 +13,12 @@ entry_tools: search_literature
 - 检索结果足以支撑大纲各节的撰写；资料不足时换角度再次检索补充
 - 引用编号 [n] 以检索返回的 index 为准，禁止编造
 - 文献验真完成（硬性安全线，防文献误报与学术不端）：verify_references(report) 生成清单，
-  把每条的获取路径与验真方式完整展示给用户，用户逐条核验并下载原文备齐后 confirm 解锁写作
+  把每条的获取路径与验真方式完整展示给用户，用户逐条点开链接查看核对无误后 confirm 解锁写作
 
 ## 可用工具
 
 - search_literature：真实文献检索（跨源去重、权威度排序，入文献库返回编号）；queries 传 1~3 条英文变体一次覆盖多角度
-- verify_references：文献验真（report=逐条下发获取路径与验真方式；confirm=用户确认原文已备齐）
+- verify_references：文献验真（report=逐条下发获取路径与验真方式；confirm=用户确认已逐条查看核对）
 
 ## 注意事项
 

@@ -100,14 +100,14 @@ class Paper:
         if _DOI.match(self.uid):
             return (
                 f"DOI 核验：打开 https://doi.org/{self.uid}，应跳转到出版方页面，"
-                "核对题名、作者、年份一致后下载原文"
+                "核对题名、作者、年份一致即可"
             )
         if self.url:
             return (
-                f"链接核验：打开 {self.url} 核对题名、作者、年份一致后下载原文；"
+                f"链接核验：打开 {self.url} 核对题名、作者、年份一致即可；"
                 "链接失效时按题名在知网等平台人工检索"
             )
-        return f"人工核验：按题名「{self.title}」与作者在知网/Google Scholar 检索原文"
+        return f"人工核验：按题名「{self.title}」与作者在知网/Google Scholar 检索核对"
 
 
 class SearchProvider(Protocol):
