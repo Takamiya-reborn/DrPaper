@@ -43,7 +43,7 @@ MCP 宿主（CherryStudio / Claude Desktop / ...）
 
 **文献检索**
 
-- **多源真实检索**：每条参考文献均来自检索 API 返回的元数据（标题/作者/编号）。arXiv 与 OpenAlex 作为 Tier-1 源先行检索，Semantic Scholar 作为 Tier-2 源仅在结果不足时调用（省配额）；结果跨源去重、按权威度（引用数/载体/年份）排序后截断返回（`search_literature`，支持一次传多条英文变体检索词）
+- **多源真实检索**：每条参考文献均来自检索 API 返回的元数据（标题/作者/编号）。arXiv、OpenAlex 与 NCPSSD 作为 Tier-1 源并行检索——NCPSSD（国家哲学社会科学文献中心）提供中文期刊/学位论文，写「国内研究现状」时可传 `source: "ncpssd"` 定向检索；结果跨源去重、按权威度（引用数/载体/年份）排序后截断返回（`search_literature`，支持一次传多条英文变体检索词）
 - **外接本地文献库**：用 `sources.yaml` 或 `--library` 挂入自己的文献（BibTeX / RIS / JSONL 文件或整个目录），用户文献优先级最高——最先检索、结果固定前置、与在线源撞车时保留用户版元数据、起草时优先引用（见[外接本地文献库](#外接本地文献库)）
 - **系统性调研**：围绕课题的不同角度分别检索（核心术语、别名、上下位概念），文献入库带编号供写作引用；咨询类检索（问方向、荐论文、查新）传 `register=false`，结果不入文献库
 
@@ -64,6 +64,7 @@ MCP 宿主（CherryStudio / Claude Desktop / ...）
 - `get_draft`：取全文 Markdown 与文献编号列表，并落盘 `references.json`——宿主拿去交给 Offibot 的 docx 工具排版成 Word
 - `make_ppt_outline`：把宿主模型归纳的结构化答辩/汇报 PPT 大纲（每页要点/证据/演讲备注）落盘为交接物，交给 Offibot 的 pptx 工具制作幻灯片
 - **会话状态**：`get_session_state` 提供权威状态查询（清单、提纲确认、文献编号对照），长会话上下文走样时以此对齐；`reset_session` 重开新论文
+- **缓存清理**：`clear_cache` 清理由本工具产生的磁盘垃圾——`runtime` 运行工作区（.drpaper/）、`output` 产物目录（.output/）、`all` 全清（卸载工具前使用）；用户配置不受影响
 
 ## 快速开始
 
@@ -106,12 +107,12 @@ npx @modelcontextprotocol/inspector uv run drpaper
 
 论文中的比较性表述很难自证"好多少"，本功能用一组**固定标准任务集**把论文质量变成分数：任务 ID 固定不变，评分卡带版本号，任何两次生成的结果都可以横向对比。
 
-| 任务                   | 评什么                                        | 方式                     |
-| ---------------------- | --------------------------------------------- | ------------------------ |
-| `claim_audit`          | 比较性断言是否有数字 / †区间 / [n] 引用支撑   | 确定性正则               |
-| `citation_consistency` | 正文引用与文献库一致性                        | 确定性，复用导出前的校验 |
-| `structure_balance`    | 缺节、单节字数比越界、单节占全文比例超限      | 确定性                   |
-| `numeric_discipline`   | 表格†单元格是否原样来自 estimate_metric       | 确定性，复用†单元格台账  |
+| 任务                   | 评什么                                      | 方式                     |
+| ---------------------- | ------------------------------------------- | ------------------------ |
+| `claim_audit`          | 比较性断言是否有数字 / †区间 / [n] 引用支撑 | 确定性正则               |
+| `citation_consistency` | 正文引用与文献库一致性                      | 确定性，复用导出前的校验 |
+| `structure_balance`    | 缺节、单节字数比越界、单节占全文比例超限    | 确定性                   |
+| `numeric_discipline`   | 表格†单元格是否原样来自 estimate_metric     | 确定性，复用†单元格台账  |
 
 `evaluate_draft` 的结果落盘为 `eval.json`（含 `total`、`baseline_total`、`delta` 与逐任务明细），并附 `language_rubric`（实质密度 / 逻辑连贯 / 学术语气的 1~5 评审锚点）供宿主模型对语言质量自评——语言是主观维度，留在模型侧；可以量化的都由服务器确定性计算。**基线回填**：首次使用先完整生成一篇论文，把 `eval.json` 里各任务的 score 回填到 `baseline.yaml`（内置默认 + `~/.drpaper/baseline.yaml` 或 exe 同级覆盖），之后的每次 delta 就是相对你自己基线的量化变化。
 
@@ -265,7 +266,7 @@ src/drpaper/
     todo.py              #   任务清单模型
   literature/            # 【文献层】可替换的检索数据源与聚合策略
     base.py              #   Paper 模型 + SearchProvider 协议（扩展点）+ 字段清洗原语
-    sources/             #   各检索源实现（arxiv / openalex / semantic_scholar / local）
+    sources/             #   各检索源实现（arxiv / openalex / ncpssd / local）
     formats.py           #     BibTeX / RIS / JSONL → Paper 解析
     http.py              #     检索源共用 HTTP 客户端（限流退避重试）
     authority.py         #   权威度评分（引用数/载体/年份）
@@ -307,7 +308,7 @@ src/drpaper/
 `tier: 0` 保留给用户外接的本地文献库，其结果固定前置不被淘汰）、
 `weight`（权威分权重，影响合并排序）、`max_results`（单次向该源请求的条数上限）、
 `per_session_calls`（每会话对该源的最大调用次数，即预算分配）。
-`SEMANTIC_SCHOLAR_API_KEY` / `OPENALEX_MAILTO` 支持环境变量覆盖（优先于 YAML）——推荐在 MCP 客户端的 `mcpServers.env` 里注入，避免把密钥写进磁盘文件。
+`OPENALEX_MAILTO` 支持环境变量覆盖（优先于 YAML）——推荐在 MCP 客户端的 `mcpServers.env` 里注入，避免把密钥写进磁盘文件。
 
 ### 测试与打包
 

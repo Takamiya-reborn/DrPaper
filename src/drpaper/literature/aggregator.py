@@ -1,14 +1,13 @@
 """文献聚合器：分层检索 + 会话预算 + 跨源去重 + 权威度排序。
 
 按 sources.yaml 的 tier 分层检索：高层源结果足够（去重后达到目标条数）
-就不再调用低层源，稀缺配额（如 Semantic Scholar 免费档）只在必要时消耗；
-最终按权威分降序截断到 max_total，控制送入模型的文献量。
+就不再调用低层源；最终按权威分降序截断到 max_total，控制送入模型的文献量。
 
 用户外接的本地文献库（local_library，tier 0）优先级最高，体现在三处：
 最先检索；结果固定前置、不被 max_total 截断淘汰（priority 标记）；
 与在线源同键去重时保留用户版元数据。
 
-跨源去重：有 DOI 用归一化 DOI 作 uid（OpenAlex 与 Semantic Scholar 都提供），
+跨源去重：有 DOI 用归一化 DOI 作 uid（OpenAlex 提供），
 否则用归一化标题兜底。已知局限：arXiv 预印本与其正式版仅当标题归一化一致时
 才能去重，不一致时会各留一条，由文献库的 uid 去重兜底。
 
@@ -67,6 +66,15 @@ class LiteratureAggregator:
         self._search_tiered(query, self._providers, max_results, pool)
         return self._rank(pool)
 
+    def search_source(self, query: str, source: str, max_results: int) -> list[Paper]:
+        """定向检索：只调 source 指定的源（中文文献检索 NCPSSD 等场景）。
+
+        源名未知或未启用时返回空列表（调用方据此向模型提示）。
+        """
+        pool: dict[tuple[str, str], _Entry] = {}
+        self._search_tiered(query, self._providers_for(source), max_results, pool)
+        return self._rank(pool)
+
     def search_multi(self, plans: Sequence[Any], max_results: int) -> list[Paper]:
         """多计划检索（配合 literature/rewrite.py 的改写层）：逐计划检索并共享去重池。
 
@@ -112,6 +120,10 @@ class LiteratureAggregator:
         if source == "all":
             return list(self._providers)
         return [(p, c) for p, c in self._providers if c.name == source]
+
+    def source_names(self) -> list[str]:
+        """当前启用的源名列表（工具层校验定向 source 参数用）。"""
+        return [config.name for _, config in self._providers]
 
     def _tier_groups(
         self, providers: Sequence[tuple[Any, SourceConfig]] | None = None
@@ -274,15 +286,13 @@ def _ensure_factories() -> None:
     if _PROVIDER_FACTORIES:
         return
     from drpaper.literature.sources.arxiv import ArxivProvider
+    from drpaper.literature.sources.ncpssd import NcpssdProvider
     from drpaper.literature.sources.openalex import OpenAlexProvider
-    from drpaper.literature.sources.semantic_scholar import SemanticScholarProvider
 
     _PROVIDER_FACTORIES.update(
         {
             "arxiv": lambda config: ArxivProvider(),
             "openalex": lambda config: OpenAlexProvider(mailto=config.api_key),
-            "semantic_scholar": lambda config: SemanticScholarProvider(
-                api_key=config.api_key
-            ),
+            "ncpssd": lambda config: NcpssdProvider(),
         }
     )

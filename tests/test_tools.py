@@ -315,3 +315,60 @@ def test_remove_papers_valid_indices(tmp_path):
     tb._search_literature({"query": "rag"})
     result = parse(tb._remove_papers({"indices": [1]}))
     assert len(tb.draft.references) == 1
+
+
+# ---- clear_cache ----
+
+
+def test_clear_cache_invalid_scope_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    result = parse(tb._clear_cache({"scope": "whatever"}))
+    assert "error" in result
+
+
+def test_clear_cache_runtime_removes_workspace_only(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "staging.txt").write_text("x", encoding="utf-8")
+    output_file = tmp_path / "draft.md"
+    output_file.write_text("全文", encoding="utf-8")
+    tb = make_toolbox(tmp_path, workspace_dir=str(workspace))
+
+    result = parse(tb._clear_cache({"scope": "runtime"}))
+
+    assert result["status"] == "ok"
+    assert result["removed"]["runtime"]["files"] == 1
+    assert not workspace.exists()
+    assert output_file.exists()  # 产物不受影响
+    assert tb.draft.title == ""  # 运行缓存清理不动会话状态
+
+
+def test_clear_cache_output_removes_artifacts_and_resets_session(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb)  # 内存会话进入进行中状态
+    output_file = tmp_path / "session.json"
+    output_file.write_text("{}", encoding="utf-8")
+
+    result = parse(tb._clear_cache({"scope": "output"}))
+
+    assert result["status"] == "ok"
+    assert result["removed"]["output"]["files"] == 1
+    assert not output_file.exists()
+    assert tb.draft.title == ""  # 产物目录里的会话快照已删，内存状态同步归零
+    assert len(tb.draft.references) == 0
+
+
+def test_clear_cache_all_clears_both(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "staging.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "references.json").write_text("[]", encoding="utf-8")
+    tb = make_toolbox(tmp_path, workspace_dir=str(workspace))
+    setup_draft(tb)
+
+    result = parse(tb._clear_cache({"scope": "all"}))
+
+    assert result["status"] == "ok"
+    assert not workspace.exists()
+    assert not (tmp_path / "references.json").exists()
+    assert tb.draft.title == ""

@@ -13,6 +13,7 @@ workflow 阶段文档按需注入 workflows.manager；文档文件（docx/pptx�
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,16 @@ def _error(message: str, **fields: Any) -> str:
     return _result(error=message, **fields)
 
 
+def _dir_stats(path: Path) -> dict[str, int]:
+    """统计目录内文件数与总字节数（clear_cache 清理前的报告数据）。"""
+    files = bytes_total = 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            files += 1
+            bytes_total += item.stat().st_size
+    return {"files": files, "bytes": bytes_total}
+
+
 @dataclass
 class ToolBox:
     """持有会话状态（草稿、检索源、输出目录）的工具集合。"""
@@ -79,6 +90,7 @@ class ToolBox:
     baseline: dict[str, float] = field(default_factory=load_baseline)
     _issued_cells: list[str] = field(default_factory=list)
     _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section
+    workspace_dir: str = ""  # 运行工作区（.drpaper/）：clear_cache 的 runtime 清理对象
 
     def handlers(self) -> dict[str, Any]:
         """工具名 → 处理函数，供 MCP 层执行；统一包裹阶段文档注入与落盘。"""
@@ -96,6 +108,7 @@ class ToolBox:
             "make_ppt_outline": self._make_ppt_outline,
             "get_session_state": self._get_session_state,
             "reset_session": self._reset_session,
+            "clear_cache": self._clear_cache,
             "remove_papers": self._remove_papers,
             "load_skill": self._load_skill,
             "read_todo": self._read_todo,
@@ -149,14 +162,21 @@ class ToolBox:
         plans = [query] + [q for q in variants if q != query] if query else variants
         max_results = min(int(args.get("max_results", 5)), 10)
         register = args.get("register", True) is not False
+        source = str(args.get("source", "all")).strip() or "all"
+        # 定向源不存在时明确报错，避免未知源静默返回空被误读为"没有文献"
+        names = getattr(self.provider, "source_names", None)
+        if source != "all" and names is not None and source not in names():
+            return _error(f"未知检索源 {source}，可用：{names()}")
         # 已入库的文献只回编号，避免重复检索把完整记录再灌一遍历史
         known = {p.uid for p in self.draft.references} if register else set()
         multi = getattr(self.provider, "search_multi", None)
-        papers = (
-            multi(plans, max_results)
-            if multi and len(plans) > 1
-            else self.provider.search(plans[0], max_results)
-        )
+        search_source = getattr(self.provider, "search_source", None)
+        if source != "all" and search_source is not None:
+            papers = search_source(plans[0], source, max_results)
+        elif multi and len(plans) > 1:
+            papers = multi(plans, max_results)
+        else:
+            papers = self.provider.search(plans[0], max_results)
         numbers = self.draft.add_papers(papers) if register else None
         results = []
         for paper in papers:
@@ -175,6 +195,8 @@ class ToolBox:
             results.append(record)
         # 多变体生效时回传实际执行的检索词，让模型知道变体已覆盖，避免重复检索
         extra = {"queries": plans} if len(plans) > 1 else {}
+        if source != "all":
+            extra["source"] = source
         return _result(query=plans[0], results=results, **extra)
 
     # ---- 目标字数 ----
@@ -564,6 +586,13 @@ class ToolBox:
 
     def _reset_session(self, _args: dict[str, Any]) -> str:
         """清空会话状态重新开始：草稿、文献库、清单、指标库与台账全部重置。"""
+        self._reset_in_memory_state()
+        if self.store is not None:
+            self.store.save(self.snapshot())
+        return _result(status="ok", note="会话已重置，可开始新论文")
+
+    def _reset_in_memory_state(self) -> None:
+        """内存会话状态全部归零（落盘由调用方决定）。"""
         self.draft = Draft()
         self.todo = TodoList()
         self.metrics = MetricStore()
@@ -572,9 +601,39 @@ class ToolBox:
         self.target_chars = 5000
         self.workflows.reset()
         self.skills.reset()
-        if self.store is not None:
-            self.store.save(self.snapshot())
-        return _result(status="ok", note="会话已重置，可开始新论文")
+
+    def _clear_cache(self, args: dict[str, Any]) -> str:
+        """清理本工具产生的磁盘缓存：runtime 工作区 / output 产物 / all 全清。
+
+        output 与 all 会连内存会话一并重置（产物目录里的会话快照已删除，
+        保留内存状态会与磁盘不一致）；用户配置（sources.yaml 等资源目录）不触碰。
+        """
+        scope = str(args.get("scope", "")).strip()
+        targets: dict[str, Path | None] = {
+            "runtime": Path(self.workspace_dir) if self.workspace_dir else None,
+            "output": Path(self.output_dir),
+        }
+        if scope == "all":
+            scopes = ["runtime", "output"]
+        elif scope in targets:
+            scopes = [scope]
+        else:
+            return _error(f"scope 须为 runtime / output / all，收到：{scope or '(空)'}")
+
+        removed: dict[str, dict[str, int]] = {}
+        for name in scopes:
+            path = targets[name]
+            if path is None or not path.is_dir():
+                removed[name] = {"files": 0, "bytes": 0}
+                continue
+            removed[name] = _dir_stats(path)
+            shutil.rmtree(path, ignore_errors=True)
+        if scope != "runtime":
+            # 会话快照（session.json）在产物目录里，随目录删除后内存状态一并归零
+            self._reset_in_memory_state()
+        return _result(status="ok", scope=scope, removed=removed)
+
+
 
     def _expected_value_errors(self) -> list[str]:
         """校验全文表格中的†单元格都原样来自 estimate_metric 的返回。"""

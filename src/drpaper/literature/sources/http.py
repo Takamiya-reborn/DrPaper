@@ -1,7 +1,7 @@
-"""检索源共用 HTTP 客户端：GET JSON + 限流退避重试。
+"""检索源共用 HTTP 客户端：GET/POST JSON + 限流退避重试。
 
-各检索源（OpenAlex、Semantic Scholar）的 API 都是普通 GET 返回 JSON，
-统一走这里，避免每个源各自处理超时、429 退避等细节。
+各检索源的 API 都是普通 HTTP 请求返回 JSON（OpenAlex、arXiv 为 GET，
+NCPSSD 为 POST 表单），统一走这里，避免每个源各自处理超时、429 退避等细节。
 """
 
 from __future__ import annotations
@@ -41,6 +41,26 @@ def get_json(
         f"{url}?{query}" if query else url,
         headers={"User-Agent": _USER_AGENT, **(headers or {})},
     )
+    return _send(request)
+
+
+def post_form(
+    url: str,
+    *,
+    data: dict[str, str],
+    headers: dict[str, str] | None = None,
+) -> Any:
+    """POST 表单编码请求并解析 JSON，重试语义与 get_json 相同。"""
+    request = urllib.request.Request(
+        url,
+        data=urllib.parse.urlencode(data).encode("utf-8"),
+        headers={"User-Agent": _USER_AGENT, **(headers or {})},
+    )
+    return _send(request)
+
+
+def _send(request: urllib.request.Request) -> Any:
+    """发送请求并解析 JSON：可重试错误按指数退避，其余直接抛出。"""
     last_error: Exception | None = None
     for attempt in range(_MAX_ATTEMPTS):
         try:

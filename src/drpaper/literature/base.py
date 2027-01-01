@@ -40,7 +40,7 @@ class Paper:
 
 
 class SearchProvider(Protocol):
-    """文献检索源协议：新增数据源（如 Semantic Scholar）实现此协议即可。"""
+    """文献检索源协议：新增数据源（如 OpenAlex）实现此协议即可。"""
 
     name: str
 

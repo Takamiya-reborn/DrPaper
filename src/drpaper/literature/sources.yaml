@@ -1,6 +1,6 @@
 # 检索源配置：tier 数字小者优先检索；同 tier 内按 weight 降序。
 # 复制本文件到 ~/.drpaper/sources.yaml（打包运行放 exe 同级）可覆盖单个条目，
-# API key 支持环境变量覆盖（SEMANTIC_SCHOLAR_API_KEY / OPENALEX_MAILTO），
+# API key 支持环境变量覆盖（OPENALEX_MAILTO），
 # 推荐在 MCP 客户端的 mcpServers.env 里注入，环境变量优先于本文件。
 policy:
   max_total: 10             # 合并去重后返回给模型的最大条数（控制 token）
@@ -26,10 +26,9 @@ sources:
     max_results: 10
     per_session_calls: 3
     mailto: ""              # OpenAlex 礼貌池邮箱（等价于 api_key 键）；也可用环境变量 OPENALEX_MAILTO
-  semantic_scholar:
+  ncpssd:
     enabled: true
-    tier: 2
-    weight: 0.8
+    tier: 1
+    weight: 0.8             # 权威分略低于国际源（无被引数），中文定向检索不受影响
     max_results: 10
-    per_session_calls: 2
-    api_key: ""             # 建议经环境变量 SEMANTIC_SCHOLAR_API_KEY 提供，此处留空
+    per_session_calls: 3    # 非官方接口，按用户检索节奏低频调用

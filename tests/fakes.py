@@ -42,12 +42,13 @@ def paper(
     )
 
 
-def make_toolbox(tmp_path, papers: list[Paper] | None = None) -> ToolBox:
-    """离线 ToolBox：假检索源 + tmp_path 会话落盘。"""
+def make_toolbox(tmp_path, papers: list[Paper] | None = None, workspace_dir: str = "") -> ToolBox:
+    """离线 ToolBox：假检索源 + tmp_path 会话落盘（workspace_dir 供 clear_cache 测试）。"""
     return ToolBox(
         provider=FakeProvider(papers=papers or []),
         draft=Draft(),
         output_dir=str(tmp_path),
+        workspace_dir=workspace_dir,
         skills=SkillManager(),
         workflows=WorkflowManager(),
         store=SessionStore(str(tmp_path)),

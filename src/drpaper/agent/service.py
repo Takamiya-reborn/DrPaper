@@ -36,10 +36,12 @@ def output_dir() -> str:
 
 def create_toolbox() -> DrPaperService:
     """装配 ToolBox 并恢复上次会话快照（无外部配置，任何环境可直接启动）。"""
+    workspace = ensure_workspace_dir()
     toolbox = ToolBox(
         provider=default_aggregator(),
         draft=Draft(),
-        output_dir=output_dir(),
+        output_dir=str(workspace.parent / ".output"),
+        workspace_dir=str(workspace),
         skills=SkillManager(),
         workflows=WorkflowManager(),
         store=SessionStore(output_dir()),

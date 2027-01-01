@@ -13,10 +13,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_literature",
-            "description": "在多个学术数据源（arXiv、OpenAlex、Semantic Scholar，"
+            "description": "在多个学术数据源（arXiv、OpenAlex、NCPSSD 中文文献，"
             "以及用户外接的本地文献库，若有）检索真实文献，"
             "已跨源去重并按权威度排序合并。默认登记入文献库并返回引用编号（起草引用以此为准）；"
             "咨询类任务（问方向、荐论文、查新）传 register=false，结果不入库。"
+            "检索中文文献（国内研究现状、中文期刊与学位论文）时用中文关键词并传 source='ncpssd'；"
+            "英文文献可不传 source。"
             "系统性调研：围绕课题的不同角度各调一次本工具（或单次传 queries 变体），"
             "覆盖核心术语、别名与上下位概念后再开始起草。",
             "parameters": {
@@ -39,6 +41,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "register": {
                         "type": "boolean",
                         "description": "是否登记入文献库；仅咨询调研时传 false，默认 true",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["all", "arxiv", "openalex", "ncpssd", "local_library"],
+                        "description": "可选，定向检索源。中文文献传 'ncpssd'（国家哲学社会科学文献中心，"
+                        "写国内研究现状必用）；'local_library' 仅在配置了外接文献库时可用；"
+                        "默认 'all' 跨源检索",
                     },
                 },
                 "required": ["query"],
@@ -356,6 +365,30 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": "读取服务器持有的权威会话状态：任务清单与进度、草稿题目/大纲/确认状态、"
             "目标字数、文献编号对照。对话历史被压缩或上下文与工具结果对不上时调用本工具对齐，以此为准。",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_cache",
+            "description": "清理本工具产生的磁盘缓存垃圾。scope 三档："
+            "'runtime' 清运行工作区（.drpaper/ 暂存文件）；"
+            "'output' 清产物目录（.output/：会话状态、references/eval、全文、PPT 大纲）——"
+            "当前论文进度随之丢失，等同重开会话；"
+            "'all' 两者全清，供用户准备卸载/删除本工具时使用。"
+            "破坏性操作：仅在用户明确要求清理缓存或卸载工具时调用，调用前先向用户确认；"
+            "用户配置（sources.yaml 等资源目录）不受影响。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["runtime", "output", "all"],
+                        "description": "清理范围：runtime 运行缓存 / output 产物缓存 / all 全部",
+                    },
+                },
+                "required": ["scope"],
+            },
         },
     },
     {

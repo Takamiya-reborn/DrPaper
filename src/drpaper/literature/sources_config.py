@@ -3,9 +3,9 @@
 - 内置 sources.yaml 随包分发（打包时由 package.spec 带入）
 - 用户文件：打包运行取 exe 同级 sources.yaml，源码运行取 ~/.drpaper/sources.yaml
 - 用户文件浅合并覆盖内置：只覆盖出现的源与字段，其余沿用内置
-- API key/mailto 支持环境变量覆盖（SEMANTIC_SCHOLAR_API_KEY / OPENALEX_MAILTO），
+- API key/mailto 支持环境变量覆盖（OPENALEX_MAILTO），
   环境变量优先于 YAML——推荐在 MCP 客户端的 mcpServers.env 里注入，
-  避免把密钥写进磁盘文件；二者都取不到时该源以匿名/限流模式可用
+  避免把密钥写进磁盘文件；取不到时该源以匿名模式可用
 - openalex 段的 mailto 与 api_key 两个键等价，均可写
 """
 
@@ -23,7 +23,6 @@ BUILTIN_SOURCES_PATH = Path(__file__).parent / "sources.yaml"
 
 # 环境变量名 → 源配置字段：环境变量优先于 YAML
 _ENV_OVERRIDES = {
-    "semantic_scholar": {"api_key": "SEMANTIC_SCHOLAR_API_KEY"},
     "openalex": {"api_key": "OPENALEX_MAILTO"},  # openalex 的 api_key 字段即 mailto
 }
 

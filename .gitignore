@@ -9,7 +9,10 @@ wheels/
 # Virtual environments
 .venv
 
-# 生成的论文文件
+# 开发缓存
+.tmp/
+
+# 会话产出（session 状态、references/eval、全文、PPT 大纲等交接物）
 .output/
 
 # 运行工作区（暂存文件）
