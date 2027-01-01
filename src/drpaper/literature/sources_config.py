@@ -4,7 +4,8 @@
 - 用户文件：打包运行取 exe 同级 sources.yaml，源码运行取 ~/.drpaper/sources.yaml
 - 用户文件浅合并覆盖内置：只覆盖出现的源与字段，其余沿用内置
 - API key/mailto 支持环境变量覆盖（SEMANTIC_SCHOLAR_API_KEY / OPENALEX_MAILTO），
-  .env 在 app.config.load_config 时已加载
+  环境变量优先于 YAML——推荐在 MCP 客户端的 mcpServers.env 里注入，
+  避免把密钥写进磁盘文件；二者都取不到时该源以匿名/限流模式可用
 - openalex 段的 mailto 与 api_key 两个键等价，均可写
 """
 

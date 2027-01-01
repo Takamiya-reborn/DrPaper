@@ -8,9 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
-.env
-.env.*
-!.env.example
 
 # 生成的论文文件
 .output/

@@ -1,49 +1,29 @@
-"""Generate a structured presentation handoff from a completed paper."""
+"""Validate and persist a presentation handoff produced by the host model.
+
+大纲内容由宿主模型生成并经 make_ppt_outline 工具提交；本模块只做
+结构校验（缺字段补默认值、要点截断）与 JSON/Markdown 双格式落盘，
+不做任何模型调用。
+"""
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
-from drpaper.paper.draft import Draft
 
-_SYSTEM_PROMPT = """你是学术汇报编辑。请把论文内容整理成可以交给 PPT 制作 Agent 的结构化大纲。
-只能使用论文中出现的信息，不得补造数字、结论或引用。每页包含 3 到 5 个要点。
-只输出 JSON，不要输出 Markdown 代码围栏或解释文字。JSON 结构必须是：
-{
-  \"title\": string,
-  \"audience\": string,
-  \"estimated_minutes\": integer,
-  \"slides\": [{
-    \"number\": integer,
-    \"title\": string,
-    \"summary\": string,
-    \"key_points\": [string],
-    \"evidence\": [string],
-    \"visual_suggestion\": string,
-    \"speaker_notes\": string
-  }],
-  \"references\": [{\"number\": integer, \"text\": string}]
-}
-"""
+def validate_outline(value: object) -> dict[str, Any]:
+    """校验宿主提交的大纲结构，缺字段补默认值；不合法抛 ValueError。
 
-
-def _extract_json(text: str) -> dict[str, Any]:
-    """Accept plain JSON and the occasional fenced JSON response."""
-    candidate = text.strip()
-    if candidate.startswith("```"):
-        candidate = re.sub(
-            r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE
-        )
-    value = json.loads(candidate)
+    每页要点上限 5 条；slides 缺失或非对象页直接拒绝——宁可报错重试，
+    不静默修补出残缺交接物。
+    """
     if not isinstance(value, dict) or not isinstance(value.get("slides"), list):
-        raise ValueError("PPT 大纲 JSON 缺少 slides 数组")  # noqa: TRY004
+        raise ValueError("PPT 大纲 JSON 缺少 slides 数组")
     slides = []
     for number, raw_slide in enumerate(value["slides"], start=1):
         if not isinstance(raw_slide, dict):
-            raise ValueError("PPT 大纲中的页面必须是对象")  # noqa: TRY004
+            raise ValueError("PPT 大纲中的页面必须是对象")
         points = raw_slide.get("key_points", [])
         if not isinstance(points, list):
             points = [str(points)]
@@ -64,24 +44,6 @@ def _extract_json(text: str) -> dict[str, Any]:
     value.setdefault("estimated_minutes", max(5, len(slides) * 2))
     value.setdefault("references", [])
     return value
-
-
-def _model_outline(draft: Draft, llm: Any) -> dict[str, Any]:
-    prompt = (
-        f"论文标题：{draft.title}\n\n"
-        f"论文正文：\n{draft.markdown}\n\n"
-        "参考文献：\n" + "\n".join(draft.reference_lines())
-    )
-    response = llm.chat(
-        [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ],
-        tools=[],
-        handlers={},
-        max_rounds=1,
-    )
-    return _extract_json(response)
 
 
 def _markdown(outline: dict[str, Any]) -> str:
@@ -107,18 +69,16 @@ def _markdown(outline: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def export_ppt_outline(draft: Draft, output_dir: Path, llm: Any) -> tuple[Path, Path]:
-    """Write JSON and Markdown PPT handoff files and return both paths.
-
-    模型调用或解析失败时直接抛出异常，由 agent 循环把错误作为
-    tool_result 喂回模型自行重试，不做静默回退。
-    """
+def export_ppt_outline(
+    outline: dict[str, Any], output_dir: Path
+) -> tuple[Path, Path]:
+    """Validate the host-provided outline and write JSON + Markdown handoff files."""
+    validated = validate_outline(outline)
     output_dir.mkdir(parents=True, exist_ok=True)
-    outline = _model_outline(draft, llm)
     json_path = output_dir / "ppt_outline.json"
     markdown_path = output_dir / "ppt_outline.md"
     json_path.write_text(
-        json.dumps(outline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(validated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    markdown_path.write_text(_markdown(outline), encoding="utf-8")
+    markdown_path.write_text(_markdown(validated), encoding="utf-8")
     return json_path, markdown_path

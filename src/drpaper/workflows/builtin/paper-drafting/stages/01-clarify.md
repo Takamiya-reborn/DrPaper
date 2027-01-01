@@ -23,4 +23,4 @@ entry_tools: set_target_chars
 
 ## 进入下一阶段
 
-主题明确后调用 research_topic 做文献调研。
+主题明确后用 search_literature 做多角度文献调研。

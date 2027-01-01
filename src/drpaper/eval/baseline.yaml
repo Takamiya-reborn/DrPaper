@@ -8,4 +8,3 @@ tasks:
   citation_consistency: 100
   numeric_discipline: 100
   structure_balance: 95
-  language_judge: 80

@@ -25,4 +25,4 @@ entry_tools: begin_draft, confirm_outline
 
 ## 进入下一阶段
 
-提纲确认后，逐节调用 write_section 开始写作。
+提纲确认后，逐节撰写正文并 submit_section 提交。

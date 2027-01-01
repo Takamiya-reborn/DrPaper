@@ -16,13 +16,21 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": "在多个学术数据源（arXiv、OpenAlex、Semantic Scholar，"
             "以及用户外接的本地文献库，若有）检索真实文献，"
             "已跨源去重并按权威度排序合并。默认登记入文献库并返回引用编号（起草引用以此为准）；"
-            "咨询类任务（问方向、荐论文、查新）传 register=false，结果不入库。",
+            "咨询类任务（问方向、荐论文、查新）传 register=false，结果不入库。"
+            "系统性调研：围绕课题的不同角度各调一次本工具（或单次传 queries 变体），"
+            "覆盖核心术语、别名与上下位概念后再开始起草。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
                         "description": "英文检索关键词，如 'large language model hallucination'",
+                    },
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选，1~3 条英文变体检索词（与 query 合并去重），"
+                        "一次调用覆盖术语别名与上下位概念，替代多次重复检索",
                     },
                     "max_results": {
                         "type": "integer",
@@ -63,29 +71,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "research_topic",
-            "description": "系统性文献调研：派出调研子代理围绕课题多角度检索真实文献，返回资料卡"
-            "（编号、标题、核心要点），资料卡会存入会话状态供写作子代理引用。"
-            "论文起草前调用；写作过程中需要补充某方面文献时也可再次调用。"
-            "单次快查或咨询（结果不入库、不返回编号）仍用 search_literature 传 register=false。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "调研课题，一句话说清研究问题，如 '大语言模型幻觉的缓解方法'",
-                    },
-                },
-                "required": ["topic"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "estimate_metric",
             "description": "为实验对比表估计指标区间：从文献库摘要抽取真实实测数字做统计估计。"
-            "写含性能数字的对比表前必须先调用；返回的 baselines 用于基线行（标 [n] 引用），"
+            "写含性能数字的对比表前必须先调用。两阶段：首次调用若返回 needs_extraction，"
+            "逐篇阅读 papers 里的完整摘要，从中抽取实测数字（value 逐字取自摘要，"
+            "quote 为包含该数字的原句），按 record_format 组成 records 数组重新调用本工具；"
+            "服务端逐字校验（quote 非摘要原文或 value 不在 quote 中的记录会被丢弃）后"
+            "做确定性统计估计。返回的 baselines 用于基线行（标 [n] 引用），"
             "cell 字符串原样用作「本文方法」行（含†，禁止改动数字）。"
             "证据不足时自动降级——同指标跨数据集参考或低置信区间，返回的 tier 字段标明证据强度"
             "（exact/cross_dataset/sparse）；仅 insufficient 或 no_match 时该单元格改用【待补充：……】。",
@@ -103,6 +95,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "higher_is_better": {
                         "type": "boolean",
                         "description": "指标是否越大越好，默认 true（误差类指标传 false）",
+                    },
+                    "records": {
+                        "type": "array",
+                        "description": "仅重调时传：从摘要抽取的实测数字记录数组"
+                        "（uid/dataset/metric/method/value/quote），格式见 needs_extraction 返回",
+                        "items": {"type": "object"},
                     },
                 },
                 "required": ["dataset", "metric"],
@@ -172,30 +170,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "write_section",
-            "description": "派出写作子代理撰写或重写指定一节：子代理在独立上下文中按字数预算写作、"
-            "自行校验字数并把正文写入草稿，主对话只返回该节的内容摘要（digest）。"
-            "逐节起草与整节改写（含按审校意见修改）都用本工具；"
-            "一两句话的局部微调才用 submit_section。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "节名，与大纲中完全一致"},
-                    "guidance": {
-                        "type": "string",
-                        "description": "可选，写作要求：侧重内容、必须覆盖的要点，"
-                        "或按审校意见修改的具体条目（意见原文传入）",
-                    },
-                },
-                "required": ["name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "submit_section",
-            "description": "提交一节正文（Markdown 段落，不含节标题行）。"
+            "description": "提交一节正文（Markdown 段落，不含节标题行）。逐节起草与整节改写"
+            "（含按审校意见修改）都用本工具；一次只写一节，按该节字数预算撰写。"
             "name 必须与 begin_draft 中的节名完全一致；同名重复提交为覆盖修改。"
             "提纲未经用户确认（confirm_outline）前调用会被拒绝。"
             "每节字数低于预算 85% 或超出预算 130% 会被拒绝，须按预算自行调整后重交，禁止反问用户。",
@@ -218,9 +195,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "review_draft",
-            "description": "派出审校子代理对已提交章节做整体审校，返回按严重程度分级的问题列表"
-            "（结构、论证、表达与引用规范）。全部节写完后、finish_draft 前调用；"
-            "返回意见需逐条处理：整节改动走 write_section 附 guidance，小改直接 submit_section。",
+            "description": "获取审校工作包：已提交章节全文、文献编号列表与审校参考清单，"
+            "由你据此对论文做整体审校（结构、论证、表达与引用规范）。"
+            "全部节写完后、finish_draft 前调用；审出的问题逐条处理："
+            "整节改动重新 submit_section 覆盖对应节。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -265,9 +243,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "evaluate_draft",
             "description": "定量评估当前草稿质量并生成基线对比分数：claim_audit（比较性断言量化度）、"
             "citation_consistency（引用一致性）、structure_balance（结构均衡）、"
-            "numeric_discipline（数据纪律）、language_judge（语言质量）。"
+            "numeric_discipline（数据纪律）。四个任务全部确定性计算，可复现。"
             "finish_draft 通过后调用，结果保存为 eval.json 并报告相对基线的 delta；"
-            "返回 unquantified 非空时必须逐条改写为含量化支撑的表述。",
+            "返回 unquantified 非空时必须逐条改写为含量化支撑的表述；"
+            "language_rubric 字段是语言质量自评锚点，按它给全文打分并按需改稿。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -351,10 +330,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "make_ppt_outline",
-            "description": "从已完成的论文生成结构化答辩/汇报 PPT 大纲（ppt_outline.json + ppt_outline.md），"
-            "落盘到输出目录，可交给文档工具（如 Offibot 的 pptx 工具）制作幻灯片。"
-            "每页含要点、证据与演讲备注；只用论文中已有的信息，不补造内容。finish_draft 通过后调用。",
-            "parameters": {"type": "object", "properties": {}},
+            "description": "把答辩/汇报 PPT 大纲落盘为交接物（ppt_outline.json + ppt_outline.md），"
+            "可交给文档工具（如 Offibot 的 pptx 工具）制作幻灯片。大纲内容由你从已完成的论文"
+            "归纳生成（结构见 outline 参数），服务端校验结构后写文件；"
+            "只用论文中已有的信息，不补造内容。finish_draft 通过后调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "outline": {
+                        "type": "object",
+                        "description": "大纲对象：{title, audience, estimated_minutes, "
+                        "slides: [{number, title, summary, key_points(3~5条), evidence, "
+                        "visual_suggestion, speaker_notes}], references}；"
+                        "references 沿用 get_draft 返回的文献编号列表",
+                    },
+                },
+                "required": ["outline"],
+            },
         },
     },
     {
@@ -370,7 +362,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "reset_session",
-            "description": "清空当前会话状态（草稿、文献库、任务清单、调研资料卡等）重新开始。"
+            "description": "清空当前会话状态（草稿、文献库、任务清单等）重新开始。"
             "用户明确要求放弃当前论文重开新任务时调用；调用前先向用户确认一次。",
             "parameters": {"type": "object", "properties": {}},
         },
@@ -428,4 +420,12 @@ HINT_EXPECTED_VALUE = (
 HINT_UNQUANTIFIED = (
     "以下比较性断言没有数字、区间或引用支撑，须逐条改写：补上 estimate_metric 的具体数值与 [n] 引用，"
     "或如实弱化措辞（改为趋势描述）；改写后重新 submit_section 受影响节，再 finish_draft。"
+)
+
+# 指标抽取阶段：摘要已下发，待宿主抽取后带 records 重调
+HINT_NEEDS_EXTRACTION = (
+    "逐篇阅读上方 papers 的完整摘要，抽取其中的实测性能数字：value 必须逐字取自摘要"
+    "（禁止换算、四舍五入或补零），quote 为包含该数字的摘要原句，dataset/metric/method "
+    "用摘要原词，摘要没有性能数字的论文不要编造记录。抽取完成后按 record_format 组成 "
+    "records 数组，携带 dataset/metric 原参数重新调用本工具。"
 )

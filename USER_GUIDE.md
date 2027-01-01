@@ -11,29 +11,15 @@ D:\Apps\DrPaper\
   drpaper.exe
 ```
 
-建议不要把程序放在 `C:\Program Files\` 等需要管理员权限的目录中，因为程序默认会在 exe 同级创建配置文件（`.env`）、用户资源目录（`skills/`、`workflows/`、`sources.yaml` 等）和工作区（`.drpaper/`、`.output/`）。
+建议不要把程序放在 `C:\Program Files\` 等需要管理员权限的目录中，因为程序默认会在 exe 同级创建用户资源目录（`skills/`、`workflows/`、`sources.yaml` 等）和工作区（`.drpaper/`、`.output/`）。
 
 注意：程序启动时需要先解包运行时文件，首次接入后**等待几秒**才能就绪属正常现象；部分杀毒软件可能对 PyInstaller 单文件程序误报，添加信任即可。
 
-## 2. 配置内部模型接口（.env）
+## 2. 接入 MCP 客户端
 
-`@drpaper/master` 里有四类工作由**内部模型**完成，与你在聊天界面使用的宿主模型无关：
+`@drpaper/master` **不需要配置任何模型 API 密钥**：检索、校验、评分由服务器完成，正文写作、审校、摘要抽取等智能工作全部由你在聊天界面使用的宿主模型完成——宿主模型越强，成稿质量越好，无需在服务器侧做任何配置。
 
-- 写作子代理逐节撰写正文（质量核心）
-- 调研子代理与审校子代理
-- 中文课题 → 英文检索词的改写
-- 指标抽取与语言质量判分
-
-因此首次使用前需要配置一个 API 接口：在 exe 同级新建一个名为 `.env` 的纯文本文件（注意不是 `.env.txt`），填入：
-
-```dotenv
-CURRENT_MODEL=你的模型名称
-OPENAI_API_KEY=你的_API_Key
-```
-
-支持 OpenAI 兼容接口和 Anthropic 原生接口，两者填其一即可；第三方兼容服务再加一行 `OPENAI_BASE_URL=接口根地址`。没配 `.env` 时工具调用会返回配置错误提示，按提示补齐即可，不影响其他已接入的服务器。
-
-## 3. 接入 MCP 客户端
+以 CherryStudio 为例，在 MCP 服务器设置中添加（JSON 中路径写 `/` 或转义的 `\\`）：
 
 以 CherryStudio 为例，在 MCP 服务器设置中添加（JSON 中路径写 `/` 或转义的 `\\`）：
 
@@ -53,7 +39,7 @@ OPENAI_API_KEY=你的_API_Key
 
 之后陆续加入的 `@drpaper/*` 工具沿用同一注册约定，`@drpaper/master` 是工具组的主服务。
 
-## 4. 怎么用
+## 3. 怎么用
 
 接入后直接用自然语言对话即可，示例：
 
@@ -63,20 +49,20 @@ OPENAI_API_KEY=你的_API_Key
 - **成稿排版**：起草完成后说 `用 Offibot 把论文排成 Word，再生成答辩 PPT`
 - **重新开始**：`放弃当前论文，重新开一篇`
 
-> 检索与调研过程每次都是真实调用 arXiv / OpenAlex / Semantic Scholar，耐心等待是正常现象；建议给内部模型选一个能力较强的型号（写作质量由它决定）。
+> 检索与调研过程每次都是真实调用 arXiv / OpenAlex / Semantic Scholar，耐心等待是正常现象；建议给宿主会话选一个能力较强的模型（写作质量由它决定）。
 
-## 5. 工作区与产出文件
+## 4. 工作区与产出文件
 
 所有落盘文件都在工作区里（默认 exe 同级；客户端启动目录不可控时，可在客户端配置里给 `@drpaper/master` 加环境变量 `DRPAPER_WORKSPACE` 指定工作区根目录）：
 
 | 路径                                  | 内容                                                         |
 | ------------------------------------- | ------------------------------------------------------------ |
 | `.output/references.json`             | 当前论文的文献库（编号、标题、作者、DOI 等完整元数据）       |
-| `.output/<论文题目>/eval.json`        | 质量评分卡（五项任务得分与基线差值）                         |
+| `.output/<论文题目>/eval.json`        | 质量评分卡（各项任务得分与基线差值）                         |
 | `.output/<论文题目>/ppt_outline.json` | 结构化 PPT 大纲（交给 Offibot 制作幻灯片）                   |
 | `.drpaper/session.json`               | 会话快照：exe 重启后自动恢复未完成草稿，发送「继续」即可接续 |
 
-## 6. 自定义资源
+## 5. 自定义资源
 
 全部可选，无需重新打包：
 
@@ -87,10 +73,7 @@ OPENAI_API_KEY=你的_API_Key
 | `skills/`                     | exe 同级         | 自定义技能：`skills/<名称>/SKILL.md`（frontmatter 含 name 与 description） |
 | `workflows/`                  | exe 同级         | 自定义起草流程：`workflows/<名称>/WORKFLOW.md` + `stages/` 阶段文档        |
 
-## 7. 常见问题
-
-**Q：工具调用报「配置错误：未检测到 API 密钥」？**
-`.env` 没放对位置或没填：必须与 `drpaper.exe` 同目录，且包含 `CURRENT_MODEL` 与至少一个 API 密钥。
+## 6. 常见问题
 
 **Q：连接成功但调用工具很慢？**
 单文件 exe 每次启动要解压运行时（数秒）；之后首次工具调用还要装配检索源。属正常现象。

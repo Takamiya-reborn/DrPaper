@@ -18,7 +18,7 @@ def cmd_mcp(_: argparse.Namespace) -> int:
 
 
 def cmd_tools(_: argparse.Namespace) -> int:
-    """列出全部 MCP 工具与一句话说明（不加载 .env，不启动检索源）。"""
+    """列出全部 MCP 工具与一句话说明（不启动检索源）。"""
     for schema in TOOL_SCHEMAS:
         fn = schema["function"]
         desc = fn["description"].splitlines()[0] if fn["description"] else ""

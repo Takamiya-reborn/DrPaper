@@ -4,6 +4,8 @@
 文本结果返回让宿主模型自行修正，而不是抛 MCP 协议错误终止调用。
 差异点：DrPaper 的会话有状态（草稿/文献库/清单），首个工具调用时惰性装配
 ToolBox 并恢复上次会话；工具契约直接复用 TOOL_SCHEMAS，转换为 MCP inputSchema。
+本进程不做模型调用、不持有任何 API 密钥（检索源密钥经环境变量或
+sources.yaml 提供，见 literature/sources_config）。
 注意:stdio 模式下 stdout 是协议通道,任何日志只能写 stderr。
 """
 
@@ -27,7 +29,7 @@ _service: DrPaperService | None = None  # 惰性单例：首个工具调用时�
 
 
 def _get_toolbox() -> ToolBox:
-    """惰性装配会话（读 .env、建检索源、恢复快照）；配置问题抛 SystemExit。"""
+    """惰性装配会话（建检索源、恢复快照）；本地文献库加载问题只记警告。"""
     global _service
     if _service is None:
         _service = create_toolbox()
@@ -56,13 +58,7 @@ async def _call_tool(_: object, params: types.CallToolRequestParams) -> types.Ca
     # 工具报错时把错误文本作为结果返回，让宿主侧模型看到后自行修正，
     # 而不是直接抛 MCP 协议错误终止调用
     name = params.name
-    try:
-        toolbox = _get_toolbox()
-    except SystemExit as exc:  # .env 缺失等配置问题：提示文本而非进程退出
-        message = str(exc.args[0]) if exc.args else str(exc)
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=f"配置错误：{message}")]
-        )
+    toolbox = _get_toolbox()
     handler = toolbox.handlers().get(name)
     if handler is None:
         result = f"错误: 未注册的工具 '{name}'"

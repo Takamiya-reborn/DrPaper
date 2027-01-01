@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tests.fake_llm import make_toolbox, paper
+from tests.fakes import make_toolbox, paper
 
 
 def parse(result: str) -> dict:
@@ -186,7 +186,14 @@ def test_get_session_state_reports_authoritative_state(tmp_path):
     assert "1 引言" in result["state"] and result["outline_confirmed"] is True
 
 
-# ---- 指标估计（证据不足路径）----
+# ---- 指标估计（两阶段契约）----
+
+ABSTRACT = "Our method achieves 84.2 accuracy on SST-2 benchmark."
+QUOTE = "achieves 84.2 accuracy on SST-2"
+RECORDS = [
+    {"uid": "p1", "dataset": "SST-2", "metric": "Accuracy",
+     "method": "Ours", "value": 84.2, "quote": QUOTE},
+]
 
 
 def test_estimate_metric_no_match_without_data(tmp_path):
@@ -198,6 +205,101 @@ def test_estimate_metric_no_match_without_data(tmp_path):
 def test_estimate_metric_empty_dataset_rejected(tmp_path):
     tb = make_toolbox(tmp_path)
     assert "error" in parse(tb._estimate_metric({"dataset": "", "metric": "F1"}))
+
+
+def test_estimate_metric_needs_extraction_then_ok(tmp_path):
+    """两阶段：库中摘要未核验时先下发；宿主带 records 重调后确定性估计。"""
+    tb = make_toolbox(tmp_path, papers=[paper(uid="p1", abstract=ABSTRACT)])
+    tb._search_literature({"query": "rag"})  # 检索登记入文献库
+    first = parse(tb._estimate_metric({"dataset": "SST-2", "metric": "Accuracy"}))
+    assert first["status"] == "needs_extraction"
+    assert first["papers"][0]["abstract"] == ABSTRACT
+    second = parse(tb._estimate_metric(
+        {"dataset": "SST-2", "metric": "Accuracy", "records": RECORDS}
+    ))
+    assert second["status"] == "insufficient"  # 仅 1 条：不足以出区间但已入库
+    assert second["accepted"] == 1
+    # 已核验过，不再下发摘要
+    third = parse(tb._estimate_metric({"dataset": "SST-2", "metric": "Accuracy"}))
+    assert third["status"] != "needs_extraction"
+
+
+def test_estimate_metric_rejects_fabricated_records(tmp_path):
+    """编造数字（quote 与摘要不符）被逐字校验丢弃，不影响台账。"""
+    tb = make_toolbox(tmp_path, papers=[paper(uid="p1", abstract=ABSTRACT)])
+    tb._search_literature({"query": "rag"})
+    tb._estimate_metric({"dataset": "SST-2", "metric": "Accuracy"})
+    fake = [{**RECORDS[0], "value": 99.9, "quote": "achieves 99.9 on SST-2"}]
+    result = parse(tb._estimate_metric(
+        {"dataset": "SST-2", "metric": "Accuracy", "records": fake}
+    ))
+    assert result["accepted"] == 0 and result["rejected"] == 1
+
+
+def test_estimate_metric_issues_cell_tracking(tmp_path):
+    """多条记录时产出预期区间 cell 并入台账；返回 baselines 带引用编号。"""
+    tb = make_toolbox(tmp_path, papers=[
+        paper(uid="p1", abstract=ABSTRACT),
+        paper(uid="p2", title="B", abstract="Reaches 83.0 accuracy on SST-2."),
+        paper(uid="p3", title="C", abstract="Reports 82.1 accuracy on SST-2."),
+    ])
+    tb._search_literature({"query": "rag"})  # 检索登记入文献库
+    tb._estimate_metric({"dataset": "SST-2", "metric": "Accuracy"})  # 下发摘要
+    records = [
+        RECORDS[0],
+        {"uid": "p2", "dataset": "SST-2", "metric": "Accuracy", "method": "A", "value": 83.0, "quote": "Reaches 83.0 accuracy on SST-2."},
+        {"uid": "p3", "dataset": "SST-2", "metric": "Accuracy", "method": "B", "value": 82.1, "quote": "Reports 82.1 accuracy on SST-2."},
+    ]
+    result = parse(tb._estimate_metric(
+        {"dataset": "SST-2", "metric": "Accuracy", "records": records}
+    ))
+    assert result["status"] == "ok" and result["cell"].endswith("†")
+    assert result["baselines"] and result["baselines"][0]["ref"] == 1
+    assert result["cell"] in tb._issued_cells
+
+
+def test_estimate_metric_bad_records_type_rejected(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper(uid="p1", abstract=ABSTRACT)])
+    tb._search_literature({"query": "rag"})
+    result = parse(tb._estimate_metric(
+        {"dataset": "SST-2", "metric": "Accuracy", "records": "not a list"}
+    ))
+    assert "error" in result
+
+
+# ---- review_draft 审校工作包 ----
+
+
+def test_review_draft_returns_pack(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    tb._search_literature({"query": "rag"})  # 登记文献库
+    setup_draft(tb, (("1 引言", 0),))
+    tb._submit_section({"name": "1 引言", "content": "引言正文，引用文献[1]。"})
+    result = parse(tb._review_draft({"focus": "论证"}))
+    assert result["status"] == "ok"
+    assert result["sections"][0]["content"].startswith("引言正文")
+    assert result["references"][0]["index"] == 1
+    assert result["focus"] == "论证"
+    assert "review_checklist" in result
+
+
+def test_review_draft_empty_rejected(tmp_path):
+    tb = make_toolbox(tmp_path)
+    setup_draft(tb)
+    assert "error" in parse(tb._review_draft({}))
+
+
+# ---- search_literature 变体查询 ----
+
+
+def test_search_queries_variants_merged(tmp_path):
+    tb = make_toolbox(tmp_path, papers=[paper()])
+    result = parse(tb._search_literature({
+        "query": "rag",
+        "queries": ["retrieval augmented generation", "rag"],
+    }))
+    assert result["queries"][0] == "rag"  # query 打头、变体去重合并
+    assert len(tb.draft.references) == 1
 
 
 # ---- remove_papers ----

@@ -4,7 +4,7 @@
 - 用户文件：源码运行取 ~/.drpaper/eval.yaml，打包运行取 exe 同级 eval.yaml，浅合并覆盖
 - 与 sources_config 的两处刻意偏离：
   - 校验失败抛 ValueError 而非 SystemExit：本配置可能在工具调用内触发，
-    SystemExit 会穿透 LLM 循环的 except Exception 直接崩掉会话
+    SystemExit 会穿透工具层的 except Exception 直接崩掉会话
   - 未知键忽略、权重和不校验（计分时按有效任务重归一）
 """
 
@@ -22,11 +22,10 @@ BUILTIN_BASELINE_PATH = Path(__file__).parent / "baseline.yaml"
 
 # 各任务默认权重（eval.yaml 的 weights 段可覆盖同名字段）
 _DEFAULT_WEIGHTS = {
-    "claim_audit": 0.35,
-    "citation_consistency": 0.20,
+    "claim_audit": 0.40,
+    "citation_consistency": 0.25,
     "numeric_discipline": 0.20,
-    "structure_balance": 0.10,
-    "language_judge": 0.15,
+    "structure_balance": 0.15,
 }
 
 
@@ -37,11 +36,9 @@ class EvalConfig:
     weights: dict[str, float]
     claim_penalty_intensified: int = 15
     claim_penalty_plain: int = 8
-    claim_llm_verify: bool = False
     min_ratio: float = 0.85
     max_ratio: float = 1.30
     max_section_share: float = 0.35
-    judge_enabled: bool = True
 
 
 def load_eval_config() -> EvalConfig:
@@ -66,11 +63,9 @@ def load_eval_config() -> EvalConfig:
             weights=weights,
             claim_penalty_intensified=int(policy["claim_penalty_intensified"]),
             claim_penalty_plain=int(policy["claim_penalty_plain"]),
-            claim_llm_verify=bool(policy["claim_llm_verify"]),
             min_ratio=float(policy["min_ratio"]),
             max_ratio=float(policy["max_ratio"]),
             max_section_share=float(policy["max_section_share"]),
-            judge_enabled=bool(policy["judge_enabled"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"eval.yaml 字段缺失或类型错误：{path}\n{exc}") from None

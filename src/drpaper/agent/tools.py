@@ -1,11 +1,11 @@
 """MCP 工具集：把文献检索、分节起草与质量评估包装成宿主模型可调用的工具。
 
-ToolBox 只做参数解析与结果装配，具体能力分层委托：
-文献呈现 literature.present、字数与大纲校验 paper.draft、
-PPT 大纲 export.ppt_outline_writer、skill 去重 skills.manager、
-任务清单 agent.todo 随会话快照（agent.session）持久化，每次工具调用后落盘，
-支撑断点续跑；系统性调研、逐节写作与审校分别委托 subagent/ 下的三个子代理
-（内部 LLM，与宿主模型无关），ToolBox 只回收结构化摘要。
+本层是纯确定性服务器，不做任何模型调用：检索走 literature 聚合器，
+字数与大纲校验 paper.draft、PPT 大纲落盘 export.ppt_outline_writer、
+skill 去重 skills.manager、任务清单 agent.todo 随会话快照（agent.session）
+持久化，支撑断点续跑。写作、审校、抽取等认知工作全部由宿主模型完成——
+本层只保留宿主做不了的部分：真实数据源、不可伪造的台账（†单元格、
+quote 逐字溯源）与机械校验门禁（字数预算、引用编号、断言量化）。
 workflow 阶段文档按需注入 workflows.manager；文档文件（docx/pptx）的写出
 归宿主侧的 Offibot 等文件工具，本层只交付 Markdown 全文与结构化数据。
 """
@@ -27,26 +27,28 @@ from drpaper.agent.schemas import (
     HINT_TOO_SHORT,
     HINT_TOTAL_SHORT,
     HINT_UNQUANTIFIED,
+    HINT_NEEDS_EXTRACTION,
 )
 from drpaper.agent.session import SessionStore
 from drpaper.agent.todo import TodoList
 from drpaper.eval import run_evaluation
 from drpaper.eval.claims import scan_claims
 from drpaper.eval.config import EvalConfig, load_baseline, load_eval_config
-from drpaper.eval.tasks import HARD_KINDS
+from drpaper.eval.tasks import HARD_KINDS, LANGUAGE_RUBRIC
 from drpaper.export.naming import sanitize_filename
 from drpaper.export.ppt_outline_writer import export_ppt_outline
 from drpaper.literature.base import SearchProvider
 from drpaper.literature.present import paper_card
-from drpaper.llm.client import ChatCallbacks, LLMClient
-from drpaper.llm.types import ContextCompactor
-from drpaper.literature.rewrite import rewrite_queries
-from drpaper.paper.draft import Draft, Section, parse_outline
+from drpaper.paper.draft import Draft, parse_outline
 from drpaper.paper.markdown_parser import TableNode, extract_citations, parse
-from drpaper.paper.metrics import MetricStore, estimate_graded, expected_cell_errors
+from drpaper.paper.metrics import (
+    MetricStore,
+    estimate_graded,
+    expected_cell_errors,
+    verified_record,
+)
 from drpaper.paper.wordcount import count_chars
 from drpaper.skills.manager import SkillManager
-from drpaper.subagent import ResearchAgent, ReviewerAgent, WriterAgent
 from drpaper.workflows import WorkflowManager
 
 
@@ -64,7 +66,6 @@ class ToolBox:
     """持有会话状态（草稿、检索源、输出目录）的工具集合。"""
 
     provider: SearchProvider
-    llm: LLMClient
     draft: Draft
     output_dir: str
     skills: SkillManager
@@ -76,17 +77,8 @@ class ToolBox:
     metrics: MetricStore = field(default_factory=MetricStore)
     eval_config: EvalConfig = field(default_factory=load_eval_config)
     baseline: dict[str, float] = field(default_factory=load_baseline)
-    # 子代理的事件回调（MCP 模式无终端 UI，通常为 None），token 用量单独统计
-    callbacks: ChatCallbacks | None = None
-    # 上下文压缩器：子代理共用（service 注入）
-    compactor: ContextCompactor | None = None
-    research_notes: list[dict[str, Any]] = field(default_factory=list)  # 调研资料卡（编号+标题+要点）
-    section_digests: dict[str, str] = field(default_factory=dict)  # 各节内容摘要（"各章摘要"）
-    subagent_usage: dict[str, int] = field(
-        default_factory=lambda: {"prompt": 0, "completion": 0}
-    )  # 子代理 token 用量
     _issued_cells: list[str] = field(default_factory=list)
-    _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section / write_section
+    _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section
 
     def handlers(self) -> dict[str, Any]:
         """工具名 → 处理函数，供 MCP 层执行；统一包裹阶段文档注入与落盘。"""
@@ -94,10 +86,8 @@ class ToolBox:
             "search_literature": self._search_literature,
             "set_target_chars": self._set_target_chars,
             "estimate_metric": self._estimate_metric,
-            "research_topic": self._research_topic,
             "begin_draft": self._begin_draft,
             "confirm_outline": self._confirm_outline,
-            "write_section": self._write_section,
             "submit_section": self._submit_section,
             "review_draft": self._review_draft,
             "finish_draft": self._finish_draft,
@@ -152,17 +142,21 @@ class ToolBox:
 
     def _search_literature(self, args: dict[str, Any]) -> str:
         query = str(args.get("query", "")).strip()
-        if not query:
+        variants = [str(q).strip() for q in (args.get("queries") or []) if str(q).strip()][:3]
+        if not query and not variants:
             return _error("query 不能为空")
+        # queries 变体以 query 打头合并去重，整体作为一次多计划检索
+        plans = [query] + [q for q in variants if q != query] if query else variants
         max_results = min(int(args.get("max_results", 5)), 10)
         register = args.get("register", True) is not False
         # 已入库的文献只回编号，避免重复检索把完整记录再灌一遍历史
         known = {p.uid for p in self.draft.references} if register else set()
-        # 中文检索词先经改写层拆成英文变体计划，英文原样透传；聚合器支持
-        # 多计划时用 search_multi，否则退回单条直传（协议外实现兜底）
-        plans = rewrite_queries(query, self.llm)
         multi = getattr(self.provider, "search_multi", None)
-        papers = multi(plans, max_results) if multi else self.provider.search(query, max_results)
+        papers = (
+            multi(plans, max_results)
+            if multi and len(plans) > 1
+            else self.provider.search(plans[0], max_results)
+        )
         numbers = self.draft.add_papers(papers) if register else None
         results = []
         for paper in papers:
@@ -179,10 +173,9 @@ class ToolBox:
             if register:
                 record["index"] = numbers[paper.uid]
             results.append(record)
-        # 改写生效时回传实际执行的检索词，让模型知道变体已覆盖，避免重复检索
-        queries = [plan.query for plan in plans]
-        extra = {"queries": queries} if queries != [query] else {}
-        return _result(query=query, results=results, **extra)
+        # 多变体生效时回传实际执行的检索词，让模型知道变体已覆盖，避免重复检索
+        extra = {"queries": plans} if len(plans) > 1 else {}
+        return _result(query=plans[0], results=results, **extra)
 
     # ---- 目标字数 ----
 
@@ -207,18 +200,60 @@ class ToolBox:
     # ---- 指标估计 ----
 
     def _estimate_metric(self, args: dict[str, Any]) -> str:
+        """两阶段契约：摘要未核验时下发摘要给宿主抽取，带 records 重调后确定性估计。
+
+        宿主抽取的记录经 verified_record 逐字校验（quote 是摘要原文、value
+        逐字出现在 quote 中）才入库；校验、匹配与统计估计全部在本进程完成，
+        数字可复现、不可伪造。
+        """
         dataset = str(args.get("dataset", "")).strip()
         metric = str(args.get("metric", "")).strip()
         higher = args.get("higher_is_better", True) is not False
         if not dataset:
             return _error("dataset 不能为空")
-        self.metrics.ensure_extracted(self.llm, self.draft.references)
+        pending = self.metrics.unextracted(self.draft.references)
+        records_arg = args.get("records")
+        if pending and records_arg is None:
+            return _result(
+                status="needs_extraction",
+                papers=[
+                    {"uid": p.uid, "title": p.title, "abstract": p.abstract}
+                    for p in pending
+                ],
+                record_format=(
+                    '[{"uid": "...", "dataset": "数据集名", "metric": "指标名", '
+                    '"method": "方法名", "value": 0.0, "quote": "包含该数字的摘要原句"}]'
+                ),
+                hint=HINT_NEEDS_EXTRACTION,
+            )
+        extraction: dict[str, Any] = {}
+        if records_arg is not None:
+            if not isinstance(records_arg, list):
+                return _error("records 必须是记录对象数组（见 needs_extraction 返回的 record_format）")
+            abstracts = {p.uid: p.abstract for p in self.draft.references}
+            accepted = rejected = duplicated = 0
+            for item in records_arg:
+                record = verified_record(item, abstracts)
+                if record is None:
+                    rejected += 1
+                elif self.metrics.add_record(record):
+                    accepted += 1
+                else:
+                    duplicated += 1
+            # 本轮下发过的论文视为已核验（宿主已看过摘要），不再重复下发
+            self.metrics.mark_extracted(p.uid for p in pending)
+            extraction = {
+                "accepted": accepted,
+                "rejected": rejected,
+                **({"duplicated": duplicated} if duplicated else {}),
+            }
         matched, available = self.metrics.match(dataset, metric)
         # 降级用：同指标跨数据集的记录（metric 为空时跨库匹配无意义，传空跳过该级）
         cross = self.metrics.match("", metric)[0] if metric else []
         if not matched and not cross:
             return _result(
                 status="no_match",
+                **extraction,
                 available=available,
                 hint="文献库中没有该指标/数据集的任何可比实测值；该单元格用【待补充：……】占位，或先检索相关文献再重试",
             )
@@ -228,6 +263,7 @@ class ToolBox:
         if result["status"] != "ok":
             return _result(
                 **result,
+                **extraction,
                 hint=f"可比实测值不足（本数据集 {result['n']} 条，同指标跨数据集 {result['cross_n']} 条），"
                 "降级估计仍无法给出可靠区间；该单元格用【待补充：……】占位，可先检索相关文献再重试",
             )
@@ -242,148 +278,35 @@ class ToolBox:
             for r in result.pop("sources")
         ]
         self._issued_cells.append(result["cell"])
-        return _result(**result)
+        return _result(**result, **extraction)
 
-    # ---- 子代理派发（调研 / 写作 / 审校）----
-
-    def _sub_callbacks(self) -> ChatCallbacks:
-        """子代理的事件回调：透传工具与轮次事件，token 单独计入 subagent_usage。"""
-        wrapped = ChatCallbacks()
-        if self.callbacks is not None:
-            wrapped.on_round_start = self.callbacks.on_round_start
-            wrapped.on_tool_start = self.callbacks.on_tool_start
-            wrapped.on_tool_end = self.callbacks.on_tool_end
-        usage = self.subagent_usage
-
-        def _on_usage(prompt: int, completion: int, _total: int) -> None:
-            usage["prompt"] += prompt
-            usage["completion"] += completion
-
-        wrapped.on_usage = _on_usage
-        return wrapped
-
-    def _research_topic(self, args: dict[str, Any]) -> str:
-        topic = str(args.get("topic", "")).strip()
-        if not topic:
-            return _error("topic 不能为空")
-        agent = ResearchAgent(
-            llm=self.llm, search=self._search_literature, compactor=self.compactor
-        )
-        outcome = agent.run(topic, callbacks=self._sub_callbacks())
-        if outcome["status"] != "ok":
-            return _error(outcome["reason"])
-        # 资料卡按编号合并去重后存入会话状态，写作子代理经任务注入取用
-        merged = {card["index"]: card for card in self.research_notes}
-        merged.update({card["index"]: card for card in outcome["findings"]})
-        self.research_notes = sorted(merged.values(), key=lambda card: card["index"])
-        return _result(
-            status="ok",
-            summary=outcome["summary"],
-            findings=self.research_notes,
-            note="资料卡已存入会话状态，write_section 时自动提供给写作子代理",
-        )
-
-    def _write_section(self, args: dict[str, Any]) -> str:
-        if not self._outline_confirmed:
-            return _error("提纲未经用户确认，禁止写作", hint=HINT_NOT_CONFIRMED)
-        name = str(args.get("name", "")).strip()
-        guidance = str(args.get("guidance", "")).strip()
-        try:
-            section = self.draft.get_section(name)
-        except KeyError as exc:
-            return _error(str(exc), missing=self.draft.missing_sections())
-        writer = WriterAgent(
-            llm=self.llm,
-            draft=self.draft,
-            estimate_metric=self._estimate_metric,
-            section_name=name,
-            compactor=self.compactor,
-        )
-        outcome = writer.run(self._writer_task(section, guidance), callbacks=self._sub_callbacks())
-        if outcome["status"] != "ok":
-            return _error(
-                f"写作子代理未能提交该节: {outcome['reason']}",
-                hint="可携带更具体的 guidance 重试，或改用 submit_section 直接提交",
-            )
-        self.section_digests[name] = outcome["digest"]
-        fields: dict[str, Any] = {
-            "status": "ok",
-            "section": name,
-            "chars": outcome["chars"],
-            "budget": outcome["budget"],
-            "digest": outcome["digest"],
-            "progress": self._progress(),
-        }
-        if outcome.get("warning"):
-            fields["warning"] = outcome["warning"]
-        return _result(**fields)
-
-    def _writer_task(self, section: Section, guidance: str) -> str:
-        """组装写作子代理的任务描述：大纲、前文摘要、资料卡与补充要求。"""
-        outline = "\n".join(
-            f"- {s.name}（预算 {s.budget or '不限'} 字{'，已完成' if s.content else ''}）"
-            for s in self.draft.sections
-        )
-        done = "\n".join(
-            f"- {name}：{digest}"
-            for name, digest in self.section_digests.items()
-            if name != section.name
-        )
-        notes = "\n".join(
-            f"- [{card['index']}] {card['title']}——{card['key_point']}"
-            for card in self.research_notes
-        ) or "（暂无调研资料卡，可调用 read_reference 查看文献库现有文献）"
-        current = (
-            f"\n该节当前已有内容（本次为重写，按 guidance 调整后重新提交）：\n{section.content}\n"
-            if section.content
-            else ""
-        )
-        return (
-            f"论文题目：{self.draft.title}\n"
-            f"大纲与各节预算：\n{outline}\n"
-            f"你负责撰写：「{section.name}」，字数预算 {section.budget or '不限'} 字。\n"
-            f"{current}"
-            + (f"已完成各节的内容摘要（承接衔接，禁止重复其内容）：\n{done}\n" if done else "")
-            + f"调研资料卡（引用编号 [n] 以此为准）：\n{notes}\n"
-            f"（文献库当前共 {len(self.draft.references)} 条，可用 read_reference 查看某条详情）\n"
-            + (f"补充要求：{guidance}\n" if guidance else "")
-            + "写完该节后调用 save_section 提交。"
-        )
+    # ---- 审校数据包 ----
 
     def _review_draft(self, args: dict[str, Any]) -> str:
+        """返回审校工作包（章节全文 + 文献列表 + 审校清单），审校由宿主模型完成。"""
         written = [s for s in self.draft.sections if s.content]
         if not written:
-            return _error("尚无已提交的章节内容，先 write_section 再审校")
+            return _error("尚无已提交的章节内容，先 submit_section 再审校")
         focus = str(args.get("focus", "")).strip()
-        reviewer = ReviewerAgent(llm=self.llm, compactor=self.compactor)
-        outcome = reviewer.run(
-            self._reviewer_task(written, focus), callbacks=self._sub_callbacks()
-        )
-        if outcome["status"] != "ok":
-            return _error(outcome["reason"])
-        return _result(
-            status="ok",
-            summary=outcome["summary"],
-            issues=outcome["issues"],
-            note="意见需逐条处理：整节改动走 write_section 附 guidance，小改直接 submit_section",
-        )
-
-    def _reviewer_task(self, written: list[Section], focus: str) -> str:
-        """组装审校子代理的任务描述：已提交章节全文 + 文献条目 + 关注点。"""
-        body = "\n\n".join(f"## {s.name}\n\n{s.content}" for s in written)
-        refs = "\n".join(self.draft.reference_lines())
         try:
             checklist = self.skills.load("paper-review")
         except KeyError:  # 未安装审校 skill 时跳过参考清单
             checklist = ""
-        extra = f"\n\n审校参考清单（内置 paper-review skill）：\n{checklist}\n" if checklist else ""
-        return (
-            f"论文题目：{self.draft.title}\n\n"
-            f"已提交章节全文：\n\n{body}\n\n"
-            f"参考文献库：\n{refs}\n"
-            f"{extra}"
-            + (f"用户关注的审校重点：{focus}\n" if focus else "")
-            + "审校完成后调用 submit_review 提交意见列表。"
+        return _result(
+            status="ok",
+            title=self.draft.title,
+            sections=[
+                {"name": s.name, "chars": count_chars(s.content), "content": s.content}
+                for s in written
+            ],
+            references=[
+                {"index": i, "line": line}
+                for i, line in enumerate(self.draft.reference_lines(), start=1)
+            ],
+            review_checklist=checklist or "（未安装 paper-review skill，按结构与论证常识审校）",
+            **({"focus": focus} if focus else {}),
+            note="逐维度自审后按意见修改：整节改动重新 submit_section 覆盖对应节；"
+            "改完全部意见后 finish_draft 会复核字数、引用与量化门禁",
         )
 
     def _begin_draft(self, args: dict[str, Any]) -> str:
@@ -423,7 +346,7 @@ class ToolBox:
                 "请结束本轮，向用户展示提纲并等待回复"
             )
         self._outline_confirmed = True
-        return _result(status="ok", note="提纲已确认，开始逐节 write_section / submit_section")
+        return _result(status="ok", note="提纲已确认，开始逐节 submit_section")
 
     def state_block(self) -> str:
         """权威状态块：清单、提纲确认与文献编号对照。
@@ -564,10 +487,14 @@ class ToolBox:
         return _result(**fields)
 
     def _evaluate_draft(self, _args: dict[str, Any]) -> str:
-        """运行固定标准任务集，落盘 eval.json 并返回总分与逐任务 delta。"""
+        """运行确定性标准任务集，落盘 eval.json 并返回总分与逐任务 delta。
+
+        语言质量不设服务器任务：随结果附评审锚点（LANGUAGE_RUBRIC），
+        由宿主模型按同一锚点自评并按需改稿。
+        """
         self.draft.build_markdown()
         scorecard = run_evaluation(
-            self.draft, self.llm, self._issued_cells, self.eval_config, self.baseline
+            self.draft, self._issued_cells, self.eval_config, self.baseline
         )
         out_dir = Path(self.output_dir) / sanitize_filename(
             self.draft.title or "未命名论文"
@@ -575,6 +502,7 @@ class ToolBox:
         path = scorecard.save(out_dir / "eval.json")
         data = scorecard.to_dict()
         data["path"] = str(path)
+        data["language_rubric"] = LANGUAGE_RUBRIC
         claims = next(t for t in scorecard.tasks if t.task == "claim_audit")
         if claims.detail["unquantified"]:
             data["hint"] = HINT_UNQUANTIFIED
@@ -600,17 +528,23 @@ class ToolBox:
             references_file=str(refs_path),
         )
 
-    def _make_ppt_outline(self, _args: dict[str, Any]) -> str:
-        """生成 PPT 大纲交接物（ppt_outline.json/md），交给 Offibot 的 pptx 工具。"""
+    def _make_ppt_outline(self, args: dict[str, Any]) -> str:
+        """校验宿主生成的 PPT 大纲并落盘交接物（ppt_outline.json/md）。"""
         written = [s for s in self.draft.sections if s.content]
         if not written:
             return _error("尚无已提交的章节内容，先完成正文再生成 PPT 大纲")
+        outline = args.get("outline")
+        if not isinstance(outline, dict):
+            return _error(
+                "outline 必须是大纲对象（含 slides 数组，每页 title/key_points/"
+                "evidence/speaker_notes），内容基于论文自身信息，禁止补造数字"
+            )
         name = sanitize_filename(self.draft.title or "未命名论文")
         out_dir = Path(self.output_dir) / name
         try:
-            ppt_json, ppt_markdown = export_ppt_outline(self.draft, out_dir, self.llm)
-        except Exception as exc:  # noqa: BLE001 - 大纲生成失败不阻塞全文交付
-            return _error(f"PPT 大纲生成失败: {exc}")
+            ppt_json, ppt_markdown = export_ppt_outline(outline, out_dir)
+        except ValueError as exc:
+            return _error(f"PPT 大纲结构不合法: {exc}")
         return _result(
             status="ok",
             ppt_outline=str(ppt_json),
@@ -629,11 +563,9 @@ class ToolBox:
         )
 
     def _reset_session(self, _args: dict[str, Any]) -> str:
-        """清空会话状态重新开始：草稿、文献库、清单、资料卡与台账全部重置。"""
+        """清空会话状态重新开始：草稿、文献库、清单、指标库与台账全部重置。"""
         self.draft = Draft()
         self.todo = TodoList()
-        self.research_notes = []
-        self.section_digests = {}
         self.metrics = MetricStore()
         self._issued_cells = []
         self._outline_confirmed = False
@@ -661,8 +593,6 @@ class ToolBox:
             indices = [int(n) for n in raw]
         except (TypeError, ValueError):
             return _error("indices 必须是整数列表")
-        # 编号会重排，按旧编号记录的资料卡随之失效
-        self.research_notes = []
         return _result(result=self.draft.remove_papers(indices))
 
     # ---- skill 加载 ----
@@ -703,8 +633,6 @@ class ToolBox:
             "target_chars": self.target_chars,
             "outline_confirmed": self._outline_confirmed,
             "draft": self.draft.dump_state(),
-            "research_notes": self.research_notes,
-            "section_digests": self.section_digests,
             "issued_cells": self._issued_cells,
         }
 
@@ -719,10 +647,6 @@ class ToolBox:
         draft_state = state.get("draft")
         if isinstance(draft_state, dict):
             self.draft.load_state(draft_state)
-        if isinstance(state.get("research_notes"), list):
-            self.research_notes = state["research_notes"]
-        if isinstance(state.get("section_digests"), dict):
-            self.section_digests = state["section_digests"]
         if isinstance(state.get("issued_cells"), list):
             self._issued_cells = state["issued_cells"]
 

@@ -1,11 +1,11 @@
-"""评估任务集测试：确定性任务的计分与语言判分失败自动跳过。"""
+"""评估任务集测试：确定性任务的计分与扣分（无语言判分，语言走宿主自评）。"""
 
 from __future__ import annotations
 
 from drpaper.eval.config import load_baseline, load_eval_config
-from drpaper.eval.tasks import run_evaluation
+from drpaper.eval.tasks import LANGUAGE_RUBRIC, run_evaluation
 from drpaper.paper.draft import Draft, Section
-from tests.fake_llm import FakeLLM, paper
+from tests.fakes import paper
 
 
 def make_draft(citation: str = "[1]", refs: int = 1) -> Draft:
@@ -27,7 +27,7 @@ def make_draft(citation: str = "[1]", refs: int = 1) -> Draft:
 
 def run(draft: Draft, issued_cells=None):
     return run_evaluation(
-        draft, FakeLLM(), issued_cells or [], load_eval_config(), load_baseline()
+        draft, issued_cells or [], load_eval_config(), load_baseline()
     )
 
 
@@ -35,7 +35,7 @@ def test_task_ids_fixed():
     scorecard = run(make_draft())
     assert [t.task for t in scorecard.tasks] == [
         "claim_audit", "citation_consistency", "structure_balance",
-        "numeric_discipline", "language_judge",
+        "numeric_discipline",
     ]
 
 
@@ -85,8 +85,6 @@ def test_numeric_discipline_rejects_edited_cells():
     assert ok_task.score == 100.0 > bad_task.score
 
 
-def test_language_judge_failure_skipped():
-    """LLM 判分失败返回 None：任务跳过（score None），不阻塞评分卡。"""
-    scorecard = run(make_draft())
-    task = next(t for t in scorecard.tasks if t.task == "language_judge")
-    assert task.score is None
+def test_language_rubric_provided():
+    """语言评分不再由服务器判分，但评审锚点必须随任务集提供，供宿主按同一口径自评。"""
+    assert "density" in LANGUAGE_RUBRIC and "coherence" in LANGUAGE_RUBRIC and "tone" in LANGUAGE_RUBRIC

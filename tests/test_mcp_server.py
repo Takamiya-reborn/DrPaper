@@ -11,18 +11,18 @@ import mcp.types as types
 from drpaper.agent.schemas import TOOL_SCHEMAS
 from drpaper.agent.service import DrPaperService
 from drpaper import mcp_server
-from tests.fake_llm import make_toolbox
+from tests.fakes import make_toolbox
 
 
 def _install_service(monkeypatch, tmp_path):
-    """用离线 ToolBox 替换惰性单例，避免测试触碰 .env 与真实检索源。"""
+    """用离线 ToolBox 替换惰性单例，避免测试触碰真实检索源。"""
     tb = make_toolbox(tmp_path, papers=[paper_obj()])
     monkeypatch.setattr(mcp_server, "_service", DrPaperService(toolbox=tb, library_warnings=[]))
     return tb
 
 
 def paper_obj():
-    from tests.fake_llm import paper
+    from tests.fakes import paper
 
     return paper()
 
@@ -84,5 +84,6 @@ def test_search_roundtrip_through_mcp_layer(monkeypatch, tmp_path):
     """端到端最小链路：MCP 调用 → ToolBox 检索登记 → JSON 结果可解析。"""
     _install_service(monkeypatch, tmp_path)
     result = _call("search_literature", {"query": "retrieval augmented generation"})
-    data = json.loads(result.content[0].text)
+    # 工具结果尾部可能附带 workflow 阶段文档，按分隔符截断后解析
+    data = json.loads(result.content[0].text.split("\n\n---\n\n", 1)[0])
     assert data["results"] and data["results"][0]["index"] == 1

@@ -1,31 +1,19 @@
-"""文献指标库：从摘要抽取实测数字，按元分析思路估计预期指标区间。
+"""文献指标库：宿主抽取实测数字，服务端逐字校验后按元分析思路估计预期区间。
 
-分层原则：基线数值是文献实测（quote 可溯源至摘要原句），
+分层原则：基线数值是文献实测（quote 可溯源至摘要原句，服务端逐字校验，
+校验不通过的记录直接丢弃——宁可漏抽，不可引入不存在的数字），
 "本文方法"的预期区间由确定性统计从这批实测值推出——
-LLM 只负责语义抽取，数字的校验与估计全部是可复现的确定性代码。
+抽取这一步由宿主模型完成，数字的校验与估计全部是可复现的确定性代码。
 """
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass
+from typing import Iterable
 
 from drpaper.literature.base import Paper
-from drpaper.llm.client import LLMClient
-
-# 单次抽取调用的论文数上限（摘要较长，控制 token）
-_EXTRACT_BATCH = 12
-
-_EXTRACT_SYSTEM = """你是文献数据抽取器。从论文摘要中抽取性能数字，输出 JSON 数组：
-[{"uid": "...", "dataset": "数据集名", "metric": "指标名", "method": "方法名", "value": 0.0, "quote": "包含该数字的原句"}]
-
-规则：
-- value 必须逐字取自摘要中的数字，禁止换算、四舍五入或补零
-- dataset/metric/method 一律用摘要原词（英文）；摘要未提及的字段填 ""
-- 一条摘要可抽出多条记录；没有性能数字则输出 []
-- 只输出 JSON 数组，不要任何解释"""
 
 
 @dataclass(frozen=True)
@@ -40,45 +28,9 @@ class MetricRecord:
     quote: str
 
 
-# ---- 抽取 ----
+# ---- 校验 ----
 
-def extract_records(llm: LLMClient, papers: list[Paper]) -> list[MetricRecord]:
-    """让 LLM 从一批摘要中抽取实测数字，并做逐字校验。
-
-    校验不通过的记录直接丢弃——宁可漏抽，不可引入不存在的数字。
-    """
-    abstracts = {p.uid: p.abstract for p in papers}
-    payload = [{"uid": p.uid, "title": p.title, "abstract": p.abstract} for p in papers]
-    messages = [
-        {"role": "system", "content": _EXTRACT_SYSTEM},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ]
-    text = llm.chat(messages, [], {})
-    records: list[MetricRecord] = []
-    for item in _parse_json_array(text):
-        record = _verified_record(item, abstracts)
-        if record:
-            records.append(record)
-    return records
-
-
-def _parse_json_array(text: str) -> list:
-    """解析 LLM 输出中的 JSON 数组，容忍代码块包裹。
-
-    解析失败抛 ValueError，由 agent 循环把错误喂回模型重试；
-    静默返回空会让 estimate_metric 误报"文献库中没有可比实测值"。
-    """
-    stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S)
-    try:
-        data = json.loads(stripped)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"指标抽取结果不是合法 JSON: {exc}") from exc
-    if not isinstance(data, list):
-        raise ValueError("指标抽取结果不是 JSON 数组")
-    return data
-
-
-def _verified_record(item: object, abstracts: dict[str, str]) -> MetricRecord | None:
+def verified_record(item: object, abstracts: dict[str, str]) -> MetricRecord | None:
     """单条记录校验：quote 必须是摘要原文，value 必须逐字出现在 quote 中。"""
     if not isinstance(item, dict):
         return None
@@ -108,20 +60,30 @@ def _verified_record(item: object, abstracts: dict[str, str]) -> MetricRecord | 
 
 
 class MetricStore:
-    """会话内指标库：按论文缓存抽取结果（uid → 记录列表，空列表表示已抽过但无数字）。"""
+    """会话内指标库：宿主抽取、服务端逐字校验后的实测数字（uid → 记录列表）。
+
+    空列表表示该论文已核验过但摘要无实测数字，避免重复下发摘要。
+    """
 
     def __init__(self) -> None:
         self._records: dict[str, list[MetricRecord]] = {}
 
-    def ensure_extracted(self, llm: LLMClient, papers: list[Paper]) -> None:
-        """补齐未抽取过的论文；每篇只抽一次。"""
-        pending = [p for p in papers if p.uid not in self._records]
-        for paper in pending:
-            self._records[paper.uid] = []
-        for start in range(0, len(pending), _EXTRACT_BATCH):
-            batch = pending[start : start + _EXTRACT_BATCH]
-            for record in extract_records(llm, batch):
-                self._records[record.uid].append(record)
+    def unextracted(self, papers: list[Paper]) -> list[Paper]:
+        """返回尚未核验过的论文（宿主抽取阶段下发其完整摘要）。"""
+        return [p for p in papers if p.uid not in self._records]
+
+    def mark_extracted(self, uids: Iterable[str]) -> None:
+        """把一批论文标记为已核验（宿主已看过摘要，不再下发）。"""
+        for uid in uids:
+            self._records.setdefault(str(uid), [])
+
+    def add_record(self, record: MetricRecord) -> bool:
+        """入库一条已通过逐字校验的记录；完全重复的记录不入库返回 False。"""
+        bucket = self._records.setdefault(record.uid, [])
+        if any(r.value == record.value and r.quote == record.quote for r in bucket):
+            return False
+        bucket.append(record)
+        return True
 
     def match(self, dataset: str, metric: str) -> tuple[list[MetricRecord], list[str]]:
         """按数据集/指标模糊匹配记录；任一维度为空表示只按另一维度匹配（跨数据集降级用）。

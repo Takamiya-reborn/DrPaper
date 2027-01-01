@@ -1,8 +1,9 @@
-"""服务装配：把检索源、LLM、skills、workflows 与 ToolBox 组装成可服务状态。
+"""服务装配：把检索源、skills、workflows 与 ToolBox 组装成可服务状态。
 
 MCP 入口（mcp_server）在首个工具调用时调用 create_toolbox() 惰性建会话；
 本模块承接原 PaperAgent.__post_init__ 的装配职责：资源构建、会话快照
-恢复与断点续跑提示块生成。
+恢复与断点续跑提示块生成。本进程不做任何模型调用——写作、审校等
+认知工作由宿主模型承担，这里只装配确定性能力。
 """
 
 from __future__ import annotations
@@ -10,13 +11,10 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from drpaper.agent.compaction import Compactor, context_window
 from drpaper.agent.prompts import build_resume_block
 from drpaper.agent.session import SessionStore
 from drpaper.agent.tools import ToolBox
-from drpaper.app.config import load_config
 from drpaper.literature.aggregator import default_aggregator
-from drpaper.llm.client import LLMClient
 from drpaper.paper.draft import Draft
 from drpaper.runtime import ensure_workspace_dir
 from drpaper.skills.manager import SkillManager
@@ -37,30 +35,19 @@ def output_dir() -> str:
 
 
 def create_toolbox() -> DrPaperService:
-    """装配 ToolBox 并恢复上次会话快照；配置缺失抛 SystemExit 由 MCP 层转错误文本。"""
-    config = load_config()
-    llm = LLMClient(
-        provider=config.provider,
-        api_key=config.api_key,
-        base_url=config.base_url,
-        model=config.model,
-    )
-    skills = SkillManager()
-    workflows = WorkflowManager()
-    provider = default_aggregator()
+    """装配 ToolBox 并恢复上次会话快照（无外部配置，任何环境可直接启动）。"""
     toolbox = ToolBox(
-        provider=provider,
-        llm=llm,
+        provider=default_aggregator(),
         draft=Draft(),
         output_dir=output_dir(),
-        skills=skills,
-        workflows=workflows,
+        skills=SkillManager(),
+        workflows=WorkflowManager(),
         store=SessionStore(output_dir()),
     )
-    # 上下文压缩器：子代理各自带历史，共用一个无记忆压缩器实例
-    toolbox.compactor = Compactor(llm=llm, window_tokens=context_window())
     toolbox.resume_notice = _restore_session(toolbox)
-    return DrPaperService(toolbox=toolbox, library_warnings=list(provider.warnings))
+    return DrPaperService(
+        toolbox=toolbox, library_warnings=list(toolbox.provider.warnings)
+    )
 
 
 def _restore_session(toolbox: ToolBox) -> str:

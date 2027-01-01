@@ -16,11 +16,11 @@ def make_manager(tmp_path: Path) -> WorkflowManager:
         encoding="utf-8",
     )
     (demo / "stages" / "01-clarify.md").write_text(
-        "---\nstage: 澄清\nentry_tools: search_literature\n---\n澄清阶段文档",
+        "---\nstage: 澄清\nentry_tools: set_target_chars\n---\n澄清阶段文档",
         encoding="utf-8",
     )
     (demo / "stages" / "02-research.md").write_text(
-        "---\nstage: 调研\nentry_tools: research_topic\n---\n调研阶段文档",
+        "---\nstage: 调研\nentry_tools: search_literature\n---\n调研阶段文档",
         encoding="utf-8",
     )
     empty = tmp_path / "empty-user"
@@ -37,19 +37,19 @@ def test_index_prompt_lists_workflow_and_stage_chain(tmp_path):
 
 def test_first_entry_injects_overview_and_stage_doc(tmp_path):
     wf = make_manager(tmp_path)
-    doc = wf.enter_doc("search_literature")
+    doc = wf.enter_doc("set_target_chars")
     assert "总则正文" in doc and "澄清阶段文档" in doc
 
 
 def test_reentry_same_stage_no_injection(tmp_path):
     wf = make_manager(tmp_path)
-    wf.enter_doc("search_literature")
-    assert wf.enter_doc("search_literature") == ""
+    wf.enter_doc("set_target_chars")
+    assert wf.enter_doc("set_target_chars") == ""
 
 
 def test_later_stage_skips_earlier_overview(tmp_path):
     wf = make_manager(tmp_path)
-    doc = wf.enter_doc("research_topic")  # 直接进入第 2 阶段
+    doc = wf.enter_doc("search_literature")  # 直接进入第 2 阶段
     assert "调研阶段文档" in doc
     assert "澄清阶段文档" not in doc
     assert "总则正文" in doc  # 首次启用 workflow 附带总则
@@ -57,18 +57,18 @@ def test_later_stage_skips_earlier_overview(tmp_path):
 
 def test_back_to_earlier_stage_no_reinjection(tmp_path):
     wf = make_manager(tmp_path)
-    wf.enter_doc("research_topic")
-    assert wf.enter_doc("search_literature") == ""  # 只前进不回退
+    wf.enter_doc("set_target_chars")
+    assert wf.enter_doc("set_target_chars") == ""  # 只前进不回退
 
 
 def test_reset_allows_reinjection(tmp_path):
     wf = make_manager(tmp_path)
-    wf.enter_doc("research_topic")
+    wf.enter_doc("set_target_chars")
     wf.reset()
-    doc = wf.enter_doc("search_literature")
+    doc = wf.enter_doc("set_target_chars")
     assert "总则正文" in doc and "澄清阶段文档" in doc
 
 
 def test_unknown_tool_no_doc(tmp_path):
     wf = make_manager(tmp_path)
-    assert wf.enter_doc("set_target_chars") == ""
+    assert wf.enter_doc("load_skill") == ""

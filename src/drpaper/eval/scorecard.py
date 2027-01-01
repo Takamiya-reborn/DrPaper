@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EVAL_VERSION = 1
+EVAL_VERSION = 2  # v2：移除 language_judge（语言评分改由宿主按 LANGUAGE_RUBRIC 自评）
 
 
 @dataclass
