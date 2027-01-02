@@ -43,7 +43,8 @@ def record(
 
     files 为 {登记名: 实际路径}；同名条目按最近一次产出覆盖（tool/at/sha256）。
     extra 为本批条目的附加字段（图表条目带 kind/handle/data_sha256，
-    schema 常量见 drpaper-contracts 包），旧读者忽略新字段即向后兼容。
+    条目 schema 见 DrPaperSeed docs/contracts/figbot-interface.md §7），
+    旧读者忽略新字段即向后兼容。
     """
     manifest_path = paper_dir / MANIFEST_FILENAME
     manifest: dict = {"paper_id": paper_id, "title": title, "artifacts": {}}

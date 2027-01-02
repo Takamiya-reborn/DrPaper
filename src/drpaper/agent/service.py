@@ -45,25 +45,11 @@ def create_toolbox() -> DrPaperService:
         skills=SkillManager(),
         workflows=WorkflowManager(),
         store=SessionStore(output_dir()),
-        figbot=_load_figbot(),
     )
     toolbox.resume_notice = _restore_session(toolbox)
     return DrPaperService(
         toolbox=toolbox, library_warnings=list(toolbox.provider.warnings)
     )
-
-
-def _load_figbot() -> object | None:
-    """惰性加载 figbot 库（可选依赖 figures extra）：未安装返回 None。
-
-    figbot 以库形态被 master 收编（宿主只面对 master 的工具门面），
-    同时它自己也是独立 MCP 工具——装不装、怎么用由宿主配置层决定。
-    """
-    try:
-        import figbot  # noqa: PLC0415 - 可选依赖，启动时不强制
-    except ImportError:
-        return None
-    return figbot
 
 
 def _restore_session(toolbox: ToolBox) -> str:

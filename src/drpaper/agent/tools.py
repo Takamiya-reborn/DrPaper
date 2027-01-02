@@ -53,10 +53,15 @@ from drpaper.literature.base import SearchProvider, SourceThrottled
 from drpaper.literature.present import paper_card
 from drpaper.paper.draft import Draft, parse_outline
 from drpaper.paper.figures import (
+    FIGURE_KINDS,
+    SCHEMA_FIGURE,
+    SCHEMA_TABLE,
     FigRegistry,
     FigureEntry,
     TableEntry,
+    figure_embed_line,
     figure_gate_errors,
+    table_caption_line,
     table_cells_mismatch,
     table_gate_errors,
 )
@@ -67,17 +72,6 @@ from drpaper.paper.metrics import (
     estimate_graded,
     expected_cell_errors,
     verified_record,
-)
-from drpaper_contracts import (
-    FIGURE_KINDS,
-    SCHEMA_FIGURE,
-    SCHEMA_TABLE,
-    data_sha256,
-    figure_data,
-    figure_embed_line,
-    spec_sha256,
-    table_caption_line,
-    table_data,
 )
 from drpaper.paper.wordcount import count_chars
 from drpaper.skills.manager import SkillManager
@@ -109,7 +103,7 @@ def _dir_stats(path: Path) -> dict[str, int]:
 
 
 def _find_body_table(content: str, caption: str) -> TableNode | None:
-    """在节正文里找表题含 caption 的表格（submit_table 提交时对账用）。"""
+    """在节正文里找表题含 caption 的表格（register_table 注册时对账用）。"""
     for node in parse(content):
         if isinstance(node, TableNode) and caption in node.caption:
             return node
@@ -132,7 +126,6 @@ class ToolBox:
     metrics: MetricStore = field(default_factory=MetricStore)
     eval_config: EvalConfig = field(default_factory=load_eval_config)
     baseline: dict[str, float] = field(default_factory=load_baseline)
-    figbot: Any | None = None  # figbot 库适配器（可选依赖 figures extra）：图表渲染与表格校验
     registry: FigRegistry = field(default_factory=FigRegistry)  # 图表注册表：handle 铸造与注册状态
     _issued_cells: list[str] = field(default_factory=list)
     _outline_confirmed: bool = False  # 提纲确认硬门禁：确认前禁止 submit_section
@@ -147,8 +140,8 @@ class ToolBox:
             "verify_references": self._verify_references,
             "set_target_chars": self._set_target_chars,
             "estimate_metric": self._estimate_metric,
-            "submit_figure": self._submit_figure,
-            "submit_table": self._submit_table,
+            "register_figure": self._register_figure,
+            "register_table": self._register_table,
             "begin_draft": self._begin_draft,
             "confirm_outline": self._confirm_outline,
             "submit_section": self._submit_section,
@@ -441,25 +434,16 @@ class ToolBox:
         self._issued_cells.append(result["cell"])
         return _result(**result, **extraction)
 
-    # ---- 图表注册（figbot 库适配：编号在此铸造，渲染/校验归宿主侧 figbot） ----
+    # ---- 图表注册（figbot 为独立 MCP 服务器：渲染/校验已由宿主调 figbot 完成，本侧只做论文规则与落盘） ----
 
-    def _figbot_required(self) -> str | None:
-        """figbot 可用性检查：未安装时返回错误文案（工具独立可用，不崩溃）。"""
-        if self.figbot is None:
-            return (
-                "figbot 未安装：图表功能需要 figures 扩展（uv sync --extra figures 或"
-                " pip install 'drpaper[figures]'），安装后重启本服务器"
-            )
-        return None
+    def _register_figure(self, args: dict[str, Any]) -> str:
+        """登记一张已渲染的图：铸 handle → 验转存 staging 产物 → spec 落盘 → 台账登记 → 返回嵌入行。
 
-    def _submit_figure(self, args: dict[str, Any]) -> str:
-        """注册一张图：铸 handle → figbot 渲染 → spec/产物落盘 → 台账登记 → 返回嵌入行。
-
+        流程（两段式编排）：宿主先调 figbot.render_figure（独立 MCP 服务器）拿到 files
+        与 data_sha256，status=ok 后调本工具；figbot 拒绝 spec 时本侧零状态，无孤儿编号。
         编号权在本侧：handle 按章内顺序铸造，图题编号由 master 拼接；
-        spec 数据完整性、档位规格与字体可用性由 figbot 校验。
+        data_sha256 是 figbot 报告的不透明值，本侧只存储比对、从不重算。
         """
-        if missing := self._figbot_required():
-            return _error(missing)
         if not self._outline_confirmed:
             return _error("提纲未经用户确认，禁止提交图表", hint=HINT_NOT_CONFIRMED)
         spec = args.get("spec")
@@ -483,6 +467,16 @@ class ToolBox:
             return _error("caption 不能为空（图题正文，编号由 master 铸造拼接）")
         if re.search(r"图\s*\d+-\d+", caption):
             return _error("图题不得自带编号（如「图 2-1 …」）：编号由 master 铸造，caption 只写题名")
+        data_sha = str(args.get("data_sha256", "")).strip()
+        if not data_sha:
+            return _error("data_sha256 不能为空（figbot.render_figure 返回的数据指纹，原样传入）")
+        files = args.get("files")
+        if not isinstance(files, dict) or not files.get("png") or not files.get("svg"):
+            return _error("files 须为 figbot.render_figure 返回的产物路径表（含 png 与 svg 两键）")
+        staging = {ext: Path(str(files[ext])) for ext in ("png", "svg")}
+        missing = [str(p) for p in staging.values() if not p.is_file()]
+        if missing:
+            return _error(f"渲染产物不存在：{'、'.join(missing)}（先调 figbot.render_figure 拿到 files 再登记）")
 
         replace = str(args.get("replace", "")).strip()
         if replace:
@@ -493,15 +487,13 @@ class ToolBox:
             handle = self.registry.mint("figure", chapter)
         full_spec = {**spec, "handle": handle, "caption": caption, "section": section_name}
 
-        outcome = self.figbot.render_figure(full_spec, Path(self._paper_dir()) / "figures")
-        if getattr(outcome, "status", "") != "ok":
-            return _result(
-                status="invalid",
-                errors=list(getattr(outcome, "errors", [])),
-                hint=HINT_FIGURE_INVALID,
-            )
-        data_sha = data_sha256(figure_data(full_spec))
         figures_dir = Path(self._paper_dir()) / "figures"
+        figures_dir.mkdir(parents=True, exist_ok=True)
+        staged_files: dict[str, Path] = {}
+        for ext, src in staging.items():
+            dest = figures_dir / f"{handle}.{ext}"
+            shutil.copy2(src, dest)  # copy 而非 move：staging 属可整体清理的中间产物，源文件留给宿主清理
+            staged_files[f"{handle}.{ext}"] = dest
         spec_path = figures_dir / f"{handle}.spec.json"
         spec_path.write_text(
             json.dumps(full_spec, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -516,12 +508,8 @@ class ToolBox:
         )
         record_manifest(
             self._paper_dir(),
-            "submit_figure",
-            {
-                f"{handle}.png": figures_dir / f"{handle}.png",
-                f"{handle}.svg": figures_dir / f"{handle}.svg",
-                f"{handle}.spec.json": spec_path,
-            },
+            "register_figure",
+            {**staged_files, f"{handle}.spec.json": spec_path},
             paper_id=self.draft.paper_id,
             title=self.draft.title,
             extra={"kind": "figure", "handle": handle, "data_sha256": data_sha},
@@ -530,20 +518,18 @@ class ToolBox:
             status="ok",
             handle=handle,
             embed_line=figure_embed_line(caption, handle),
-            spec_sha256=spec_sha256(full_spec),
             data_sha256=data_sha,
             files=[str(figures_dir / f"{handle}.{ext}") for ext in ("png", "svg")],
             hint=HINT_FIGURE_OK,
         )
 
-    def _submit_table(self, args: dict[str, Any]) -> str:
-        """注册一张表：铸 handle → figbot 校验规范化 → spec 落盘 → 台账登记。
+    def _register_table(self, args: dict[str, Any]) -> str:
+        """登记一张表：铸 handle → †对台账 → 与正文逐字对账 → spec 落盘 → 台账登记。
 
-        表格不渲染成图：规范化 spec 落盘，docx 三线表由 Offibot 按 spec 构建；
-        正文管道表数据须与本 spec 逐字一致（提交时对账、finish_draft 复核）。
+        表格不渲染成图：宿主先调 figbot.validate_table（独立 MCP 服务器）拿到规范化
+        spec 与 data_sha256，再调本工具；docx 三线表由 Offibot 按 spec 构建；
+        正文管道表数据须与本 spec 逐字一致（注册时对账、finish_draft 复核）。
         """
-        if missing := self._figbot_required():
-            return _error(missing)
         if not self._outline_confirmed:
             return _error("提纲未经用户确认，禁止提交图表", hint=HINT_NOT_CONFIRMED)
         spec = args.get("spec")
@@ -564,14 +550,10 @@ class ToolBox:
             return _error("caption 不能为空（表题正文，编号由 master 铸造拼接）")
         if re.search(r"表\s*\d+-\d+", caption):
             return _error("表题不得自带编号（如「表 2-1 …」）：编号由 master 铸造，caption 只写题名")
+        data_sha = str(args.get("data_sha256", "")).strip()
+        if not data_sha:
+            return _error("data_sha256 不能为空（figbot.validate_table 返回的数据指纹，原样传入）")
 
-        outcome = self.figbot.validate_table(spec)
-        if getattr(outcome, "status", "") != "ok":
-            return _result(
-                status="invalid",
-                errors=list(getattr(outcome, "errors", [])),
-                hint=HINT_TABLE_INVALID,
-            )
         # †单元格逐字对台账：spec 数据里不许出现台账外的预期区间（防编造数字画表）
         cells = [str(c) for row in spec.get("rows") or [] for c in row]
         if cell_errors := expected_cell_errors(cells, self._issued_cells):
@@ -581,7 +563,7 @@ class ToolBox:
                 hint=HINT_TABLE_INVALID,
             )
         handle = self.registry.mint("table", chapter)
-        full_spec = {**getattr(outcome, "normalized", spec), "handle": handle, "caption": caption}
+        full_spec = {**spec, "handle": handle, "caption": caption}
 
         warnings: list[str] = []
         if section.content:
@@ -593,7 +575,6 @@ class ToolBox:
                 if mismatches:
                     return _result(status="invalid", errors=mismatches, hint=HINT_TABLE_INVALID)
 
-        data_sha = data_sha256(table_data(full_spec))
         tables_dir = Path(self._paper_dir()) / "tables"
         tables_dir.mkdir(parents=True, exist_ok=True)
         spec_path = tables_dir / f"{handle}.spec.json"
@@ -610,7 +591,7 @@ class ToolBox:
         )
         record_manifest(
             self._paper_dir(),
-            "submit_table",
+            "register_table",
             {f"{handle}.spec.json": spec_path},
             paper_id=self.draft.paper_id,
             title=self.draft.title,
@@ -620,7 +601,6 @@ class ToolBox:
             status="ok",
             handle=handle,
             caption_line=table_caption_line(caption, handle),
-            spec_sha256=spec_sha256(full_spec),
             data_sha256=data_sha,
             spec_file=str(spec_path),
             **({"warning": warnings[0]} if warnings else {}),

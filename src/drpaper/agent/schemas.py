@@ -399,16 +399,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "submit_figure",
-            "description": "提交图 spec：渲染成图（PNG 300dpi + SVG 矢量）、铸编号、登记台账，返回图嵌入行原文。"
-            "流程：先写好含「如图 2-1 所示」引述的正文构思，调用本工具拿到嵌入行后"
-            "把 embed_line 原样粘贴进对应节正文再 submit_section（禁止手写图路径或自造编号）。"
-            "spec 按 figbot/figure@0.1 契约：kind 在白名单内（bar/line/scatter/box/violin/heatmap，"
-            "无饼图），数据放在 series/matrix，chapter 为图所在章号，caption 只写图题正文"
-            "（编号由 master 铸造，禁止自带「图 N-M」前缀）。数据必须真实：基线值来自文献实测"
-            "（标 [n] 引用），本文方法数据未经实验一律用【待补充】占位而非编造。"
-            "返回 status=invalid 时按 errors 逐条修正 spec 后重新提交；"
-            "修已注册图（如数据更新）传 replace=原 handle，编号不变。",
+            "name": "register_figure",
+            "description": "登记一张已渲染的图：铸编号、转存渲染产物、登记台账，返回图嵌入行原文。"
+            "两段式流程：先调 figbot（独立 MCP 服务器）的 render_figure 拿到 files 与 "
+            "data_sha256（status=invalid 时按其 errors 修 spec 重渲染），再调用本工具；"
+            "本工具拒绝（如缺产物）时编号未消耗，修正后可重试。拿到嵌入行后把 embed_line "
+            "原样粘贴进对应节正文再 submit_section（禁止手写图路径或自造编号），"
+            "并先写好「如图 2-1 所示」引述。spec 按 figbot/figure@0.1 契约：kind 在白名单内"
+            "（bar/line/scatter/box/violin/heatmap，无饼图），数据放在 series/matrix，"
+            "chapter 为图所在章号，caption 只写图题正文（编号由 master 铸造，禁止自带"
+            "「图 N-M」前缀）。数据必须真实：基线值来自文献实测（标 [n] 引用），本文方法"
+            "数据未经实验一律用【待补充】占位而非编造。修已注册图（如数据更新）传 "
+            "replace=原 handle，编号不变。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -417,6 +419,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "图 spec（figbot/figure@0.1）：必填 schema/kind/chapter 与数据字段"
                         "（series/matrix 等），可选 profile（gb7713/ieee/nature，默认 gb7713）、"
                         "width（single/double）、x/y 轴标签、error 误差棒、thresholds 基准线",
+                    },
+                    "files": {
+                        "type": "object",
+                        "description": "figbot.render_figure 返回的产物路径表（原样传入）："
+                        "含 png 与 svg 两键，指向 staging 目录下的渲染文件",
+                    },
+                    "data_sha256": {
+                        "type": "string",
+                        "description": "figbot.render_figure 返回的数据指纹（原样传入，不要改写）",
                     },
                     "section": {
                         "type": "string",
@@ -431,16 +442,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "可选，要重渲染的已注册 handle（如 fig2-1）：编号不变，产物与台账覆盖更新",
                     },
                 },
-                "required": ["spec", "section", "caption"],
+                "required": ["spec", "files", "data_sha256", "section", "caption"],
             },
         },
     },
     {
         "type": "function",
         "function": {
-            "name": "submit_table",
-            "description": "提交表 spec：校验三线表规范、铸编号、spec 落盘并登记台账（表格不渲染成图，"
-            "docx 三线表由 Offibot 按本 spec 构建）。spec 按 figbot/table@0.1 契约：header/rows "
+            "name": "register_table",
+            "description": "登记一张表：铸编号、spec 落盘并登记台账（表格不渲染成图，docx 三线表"
+            "由 Offibot 按本 spec 构建）。两段式流程：先调 figbot（独立 MCP 服务器）的 "
+            "validate_table 拿到规范化 spec 与 data_sha256（status=invalid 时按其 errors "
+            "修 spec 重试），再调用本工具。spec 按 figbot/table@0.1 契约：header/rows "
             "为表格数据本体，与正文中将提交的 Markdown 管道表逐字一致（不一致会被拒绝）；"
             "caption 只写表题正文（编号由 master 铸造，禁止自带「表 N-M」前缀）；"
             "chapter 为表所在章号。含†的预期区间单元格必须原样使用 estimate_metric 返回的 "
@@ -452,7 +465,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "spec": {
                         "type": "object",
                         "description": "表 spec（figbot/table@0.1）：必填 schema/chapter/header/rows，"
-                        "可选 align（每列 l|c|r）、spanner（跨列栏目线）、footnotes（表注）",
+                        "可选 align（每列 l|c|r）、spanner（跨列栏目线）、footnotes（表注）；"
+                        "传 figbot.validate_table 返回的 normalized（原样传入）",
+                    },
+                    "data_sha256": {
+                        "type": "string",
+                        "description": "figbot.validate_table 返回的数据指纹（原样传入，不要改写）",
                     },
                     "section": {
                         "type": "string",
@@ -463,7 +481,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "表题正文（不含编号，如「各方法性能对比」）",
                     },
                 },
-                "required": ["spec", "section", "caption"],
+                "required": ["spec", "data_sha256", "section", "caption"],
             },
         },
     },
@@ -589,7 +607,7 @@ HINT_NEEDS_EXTRACTION = (
     "records 数组，携带 dataset/metric 原参数重新调用本工具。"
 )
 
-# ---- 图表（submit_figure / submit_table）----
+# ---- 图表（register_figure / register_table）----
 
 HINT_FIGURE_OK = (
     "把 embed_line 原样粘贴进对应节正文（图所在位置），并在其前写好「如图 N-M 所示」的引述，"
@@ -597,12 +615,13 @@ HINT_FIGURE_OK = (
 )
 
 HINT_FIGURE_INVALID = (
-    "按 errors 逐条修正 spec 后重新调用 submit_figure（handle 未消耗，成功后才铸造编号）；"
-    "数据问题优先自查：数组长度是否对齐、数值是否可解析、图型是否在白名单内"
+    "按 errors 逐条修正后重新调用本工具（编号未消耗，成功后才铸造）；"
+    "spec 数据完整性问题要先回 figbot.render_figure 修正重渲染（数组长度对齐、数值可解析、"
+    "图型在白名单内），再拿新的 files 与 data_sha256 来登记"
 )
 
 HINT_FIGURE_GATE = (
-    "图门禁未通过：按 errors 逐条处理——未注册的先 submit_figure，已注册未嵌入的把嵌入行"
+    "图门禁未通过：按 errors 逐条处理——未注册的先 register_figure，已注册未嵌入的把嵌入行"
     "放进对应节，引述缺失的补「如图 N-M 所示」（先引述后出现）；修完重新 submit_section 后再 finish_draft"
 )
 
@@ -612,11 +631,11 @@ HINT_TABLE_OK = (
 )
 
 HINT_TABLE_INVALID = (
-    "按 errors 逐条修正后重新调用 submit_table：表头/数据行与正文不一致时，以 spec 为准改正文"
+    "按 errors 逐条修正后重新调用本工具：表头/数据行与正文不一致时，以 spec 为准改正文"
     "（或重写 spec 与正文两处）；†单元格必须原样使用 estimate_metric 返回的 cell 字符串"
 )
 
 HINT_TABLE_GATE = (
-    "表门禁未通过：按 errors 逐条处理——未注册的先 submit_table，表题不带编号或与注册记录"
+    "表门禁未通过：按 errors 逐条处理——未注册的先 register_table，表题不带编号或与注册记录"
     "不一致的改正文表题行，数据不一致的以 spec 为准改正文；修完重新 submit_section 后再 finish_draft"
 )

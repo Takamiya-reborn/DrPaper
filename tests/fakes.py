@@ -1,11 +1,9 @@
-"""离线测试夹具：假检索源、假 figbot 与论文工厂（本仓库测试不做任何模型调用）。"""
+"""离线测试夹具：假检索源、staging 产物工厂与论文工厂（本仓库测试不做任何模型调用）。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 from drpaper.agent.session import SessionStore
 from drpaper.agent.tools import ToolBox
@@ -54,30 +52,18 @@ def paper(
     )
 
 
-class FakeFigbot:
-    """figbot 库适配器的离线替身：渲染即写占位文件，校验返回规范化 spec。"""
+def staged_files(tmp_path) -> dict[str, str]:
+    """模拟 figbot.render_figure 的 staging 产物（独立 MCP 服务器已渲染完毕的文件）。
 
-    def render_figure(self, spec: dict, out_dir: Any) -> Any:
-        out = Path(out_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        stem = str(spec.get("handle", "fig0-0"))
-        png, svg = out / f"{stem}.png", out / f"{stem}.svg"
-        png.write_bytes(b"PNG")
-        svg.write_text("<svg/>", encoding="utf-8")
-        return SimpleNamespace(
-            status="ok",
-            errors=[],
-            files={"png": png, "svg": svg},
-            spec_sha256="0" * 8,
-            data_sha256="0" * 8,
-        )
-
-    def validate_table(self, spec: dict) -> Any:
-        normalized = {**spec, "align": ["c"] * len(spec.get("header") or [])}
-        return SimpleNamespace(status="ok", errors=[], normalized=normalized)
-
-
-_UNSET = object()
+    figbot 已在编排中完成渲染与校验：master 测试只关心登记侧，
+    这里造出 png/svg 占位文件并返回 files 路径表。
+    """
+    out = Path(tmp_path) / "staging"
+    out.mkdir(parents=True, exist_ok=True)
+    png, svg = out / "rendered.png", out / "rendered.svg"
+    png.write_bytes(b"PNG")
+    svg.write_text("<svg/>", encoding="utf-8")
+    return {"png": str(png), "svg": str(svg)}
 
 
 def make_toolbox(
@@ -85,12 +71,8 @@ def make_toolbox(
     papers: list[Paper] | None = None,
     workspace_dir: str = "",
     provider: SearchProvider | None = None,
-    figbot: Any = _UNSET,
 ) -> ToolBox:
-    """离线 ToolBox：假检索源 + tmp_path 会话落盘（workspace_dir 供 clear_cache 测试）。
-
-    figbot 默认注入 FakeFigbot；显式传 None 模拟未安装（figbot=None），传替身对象测对接。
-    """
+    """离线 ToolBox：假检索源 + tmp_path 会话落盘（workspace_dir 供 clear_cache 测试）。"""
     return ToolBox(
         provider=provider if provider is not None else FakeProvider(papers=papers or []),
         draft=Draft(),
@@ -99,5 +81,4 @@ def make_toolbox(
         skills=SkillManager(),
         workflows=WorkflowManager(),
         store=SessionStore(str(tmp_path)),
-        figbot=FakeFigbot() if figbot is _UNSET else figbot,
     )

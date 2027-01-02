@@ -352,7 +352,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "arxiv" },
-    { name = "drpaper-contracts" },
     { name = "mcp" },
     { name = "pyyaml" },
 ]
@@ -366,7 +365,6 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "arxiv", specifier = ">=2.2.0" },
-    { name = "drpaper-contracts", directory = "../DrPaperSeed/contracts" },
     { name = "mcp", specifier = ">=1.0.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
 ]
@@ -376,16 +374,6 @@ dev = [
     { name = "pyinstaller", specifier = ">=6.22.3" },
     { name = "pytest", specifier = ">=8" },
 ]
-
-[[package]]
-name = "drpaper-contracts"
-version = "0.1.0"
-source = { directory = "../DrPaperSeed/contracts" }
-
-[package.metadata]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
 
 [[package]]
 name = "h11"
