@@ -399,6 +399,77 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "submit_figure",
+            "description": "提交图 spec：渲染成图（PNG 300dpi + SVG 矢量）、铸编号、登记台账，返回图嵌入行原文。"
+            "流程：先写好含「如图 2-1 所示」引述的正文构思，调用本工具拿到嵌入行后"
+            "把 embed_line 原样粘贴进对应节正文再 submit_section（禁止手写图路径或自造编号）。"
+            "spec 按 figbot/figure@0.1 契约：kind 在白名单内（bar/line/scatter/box/violin/heatmap，"
+            "无饼图），数据放在 series/matrix，chapter 为图所在章号，caption 只写图题正文"
+            "（编号由 master 铸造，禁止自带「图 N-M」前缀）。数据必须真实：基线值来自文献实测"
+            "（标 [n] 引用），本文方法数据未经实验一律用【待补充】占位而非编造。"
+            "返回 status=invalid 时按 errors 逐条修正 spec 后重新提交；"
+            "修已注册图（如数据更新）传 replace=原 handle，编号不变。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "spec": {
+                        "type": "object",
+                        "description": "图 spec（figbot/figure@0.1）：必填 schema/kind/chapter 与数据字段"
+                        "（series/matrix 等），可选 profile（gb7713/ieee/nature，默认 gb7713）、"
+                        "width（single/double）、x/y 轴标签、error 误差棒、thresholds 基准线",
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "图所属节的节名（须在已确认提纲中）",
+                    },
+                    "caption": {
+                        "type": "string",
+                        "description": "图题正文（不含编号，如「各方法在 SST2 上的准确率对比」）",
+                    },
+                    "replace": {
+                        "type": "string",
+                        "description": "可选，要重渲染的已注册 handle（如 fig2-1）：编号不变，产物与台账覆盖更新",
+                    },
+                },
+                "required": ["spec", "section", "caption"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_table",
+            "description": "提交表 spec：校验三线表规范、铸编号、spec 落盘并登记台账（表格不渲染成图，"
+            "docx 三线表由 Offibot 按本 spec 构建）。spec 按 figbot/table@0.1 契约：header/rows "
+            "为表格数据本体，与正文中将提交的 Markdown 管道表逐字一致（不一致会被拒绝）；"
+            "caption 只写表题正文（编号由 master 铸造，禁止自带「表 N-M」前缀）；"
+            "chapter 为表所在章号。含†的预期区间单元格必须原样使用 estimate_metric 返回的 "
+            "cell 字符串，禁止改动数字。正文表题行用返回的 caption_line 格式（表 N-M：题名，"
+            "置于表格上方）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "spec": {
+                        "type": "object",
+                        "description": "表 spec（figbot/table@0.1）：必填 schema/chapter/header/rows，"
+                        "可选 align（每列 l|c|r）、spanner（跨列栏目线）、footnotes（表注）",
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "表所属节的节名（须在已确认提纲中）",
+                    },
+                    "caption": {
+                        "type": "string",
+                        "description": "表题正文（不含编号，如「各方法性能对比」）",
+                    },
+                },
+                "required": ["spec", "section", "caption"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "clear_cache",
             "description": "清理本工具产生的磁盘缓存垃圾。scope 三档："
             "'runtime' 清运行工作区（.drpaper/ 暂存文件）；"
@@ -516,4 +587,36 @@ HINT_NEEDS_EXTRACTION = (
     "（禁止换算、四舍五入或补零），quote 为包含该数字的摘要原句，dataset/metric/method "
     "用摘要原词，摘要没有性能数字的论文不要编造记录。抽取完成后按 record_format 组成 "
     "records 数组，携带 dataset/metric 原参数重新调用本工具。"
+)
+
+# ---- 图表（submit_figure / submit_table）----
+
+HINT_FIGURE_OK = (
+    "把 embed_line 原样粘贴进对应节正文（图所在位置），并在其前写好「如图 N-M 所示」的引述，"
+    "然后 submit_section 提交该节；正文引述、嵌入行与注册编号必须一致，finish_draft 会复核"
+)
+
+HINT_FIGURE_INVALID = (
+    "按 errors 逐条修正 spec 后重新调用 submit_figure（handle 未消耗，成功后才铸造编号）；"
+    "数据问题优先自查：数组长度是否对齐、数值是否可解析、图型是否在白名单内"
+)
+
+HINT_FIGURE_GATE = (
+    "图门禁未通过：按 errors 逐条处理——未注册的先 submit_figure，已注册未嵌入的把嵌入行"
+    "放进对应节，引述缺失的补「如图 N-M 所示」（先引述后出现）；修完重新 submit_section 后再 finish_draft"
+)
+
+HINT_TABLE_OK = (
+    "正文按 caption_line 写表题行（置于表格上方），表格数据与 spec 逐字一致地写成 Markdown "
+    "管道表，然后 submit_section；finish_draft 会复核编号、表题与数据对账"
+)
+
+HINT_TABLE_INVALID = (
+    "按 errors 逐条修正后重新调用 submit_table：表头/数据行与正文不一致时，以 spec 为准改正文"
+    "（或重写 spec 与正文两处）；†单元格必须原样使用 estimate_metric 返回的 cell 字符串"
+)
+
+HINT_TABLE_GATE = (
+    "表门禁未通过：按 errors 逐条处理——未注册的先 submit_table，表题不带编号或与注册记录"
+    "不一致的改正文表题行，数据不一致的以 spec 为准改正文；修完重新 submit_section 后再 finish_draft"
 )

@@ -11,13 +11,23 @@ dependencies = [
     "arxiv>=2.2.0",
     "mcp>=1.0.0",
     "pyyaml>=6.0.3",
+    "drpaper-contracts",
 ]
+
+# figbot 接入（Figbot 仓库建立后加，见 D:\Github\Figbot\.tmp\figbot-implementation.md）：
+#   [project.optional-dependencies]
+#   figures = ["figbot"]
+#   [tool.uv.sources]
+#   figbot = { path = "../Figbot" }
 
 [dependency-groups]
 dev = [
     "pyinstaller>=6.22.3",
     "pytest>=8",
 ]
+
+[tool.uv.sources]
+drpaper-contracts = { path = "../DrPaperSeed/contracts" }
 
 [project.scripts]
 drpaper = "drpaper:main"

@@ -64,16 +64,32 @@ class TableNode:
     kind: Literal["table"] = "table"
 
 
-Node = TitleNode | HeadingNode | ParagraphNode | MathNode | TableNode
+@dataclass(frozen=True)
+class FigureNode:
+    """一个图嵌入行（独立行）：`![图 2-1 图题](figures/fig2-1.png)`。
+
+    嵌入行由 master 铸造（submit_figure 返回 embed_line），宿主原样粘贴；
+    alt 含编号与图题，src 相对论文产物目录。
+    """
+
+    alt: str
+    src: str
+    kind: Literal["figure"] = "figure"
+
+
+Node = TitleNode | HeadingNode | ParagraphNode | MathNode | TableNode | FigureNode
 
 # 行内标记：`**粗体**` 或 `$行内公式$`（两个分支互斥，粗体与公式不嵌套）
 _INLINE_PATTERN = re.compile(r"\*\*(.+?)\*\*|\$([^$\n]+?)\$")
 
+# 图嵌入行（独立行）
+_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+
 # 引用标记（如 [1]、[2, 3]）：全项目引用标记的唯一权威定义
 CITATION_PATTERN = re.compile(r"\[(\d{1,3}(?:,\s*\d{1,3})*)\]")
 
-# 表题行：如"表 1：各方法性能对比"
-_CAPTION_PATTERN = re.compile(r"^表\s*\d*\s*[:：]")
+# 表题行：如"表 1：各方法性能对比"或分章编号"表 2-1：各方法性能对比"
+_CAPTION_PATTERN = re.compile(r"^表\s*\d+(?:-\d+)?\s*[:：]")
 
 
 def parse(markdown: str) -> list[Node]:
@@ -103,6 +119,10 @@ def parse(markdown: str) -> list[Node]:
             _flush(buffer, nodes)
             caption = _pop_caption(nodes)
             i = _parse_table(line, lines[i + 1 :], nodes, caption) + i
+        elif _IMAGE_PATTERN.match(line.strip()):
+            _flush(buffer, nodes)
+            match = _IMAGE_PATTERN.match(line.strip())
+            nodes.append(FigureNode(alt=match.group(1).strip(), src=match.group(2).strip()))
         elif line.strip():
             buffer.append(line.strip())
         else:

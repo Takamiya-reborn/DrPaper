@@ -10,6 +10,7 @@ from typing import Any
 
 from drpaper.literature.base import Paper
 from drpaper.paper.markdown_parser import (
+    FigureNode,
     HeadingNode,
     MathNode,
     ParagraphNode,
@@ -31,12 +32,14 @@ MAX_BUDGET_RATIO = 1.3
 
 
 def _node_text(
-    node: TitleNode | HeadingNode | ParagraphNode | MathNode | TableNode,
+    node: TitleNode | HeadingNode | ParagraphNode | MathNode | TableNode | FigureNode,
 ) -> str:
     """提取节点中的纯文本（含表格表题与单元格），供引用校验与统计。
 
-    公式片段（LaTeX 源码）不参与提取，避免源码字符干扰引用与断言扫描。
+    公式片段（LaTeX 源码）与图嵌入行不参与提取，避免源码字符干扰引用与断言扫描。
     """
+    if isinstance(node, FigureNode):
+        return ""
     if isinstance(node, TableNode):
         cells = [node.caption, *node.header, *(c for row in node.rows for c in row)]
         return " ".join(cells)
